@@ -361,9 +361,10 @@ export default function App() {
       }
       return next;
     });
+    const isVideoGroup = group.files[0]?.mediaType === "video";
     showToast(
       "success",
-      `Grupo ignorado (${group.files.length} fotos intactas).`
+      `Grupo ignorado (${group.files.length} ${isVideoGroup ? "vídeos intactos" : "fotos intactas"}).`
     );
   };
 
@@ -504,9 +505,9 @@ export default function App() {
       setConfirmOpen(false);
       showToast(
         "success",
-        `${res.batch.fileCount} fotos movidas a cuarentena (${formatBytes(res.batch.totalBytes)} liberados).`
+        `${res.batch.fileCount} archivo${res.batch.fileCount === 1 ? "" : "s"} movido${res.batch.fileCount === 1 ? "" : "s"} a cuarentena (${formatBytes(res.batch.totalBytes)} liberados).`
       );
-      await runScan(rootDir, scanMode);
+      await runScan(rootDir, scanMode, mediaFilter);
     } catch (err) {
       showToast("error", err instanceof Error ? err.message : String(err));
     } finally {
@@ -520,11 +521,11 @@ export default function App() {
       const res = await restoreQuarantineBatch(batch.quarantineDir);
       showToast(
         "success",
-        `Restauradas ${res.restoredCount} foto${res.restoredCount === 1 ? "" : "s"} a sus carpetas originales.`
+        `Restaurado${res.restoredCount === 1 ? "" : "s"} ${res.restoredCount} archivo${res.restoredCount === 1 ? "" : "s"} a sus carpetas originales.`
       );
       if (rootDir) {
         await refreshBatches(rootDir);
-        await runScan(rootDir, scanMode);
+        await runScan(rootDir, scanMode, mediaFilter);
       }
     } catch (err) {
       showToast("error", err instanceof Error ? err.message : String(err));
@@ -622,6 +623,7 @@ export default function App() {
       {scanning && rootDir ? (
         <ScanProgressView
           rootDir={rootDir}
+          mediaFilter={mediaFilter}
           progress={progress}
           onCancel={handleCancelScan}
         />
@@ -711,20 +713,22 @@ export default function App() {
                         <strong>¡Pista detectada!</strong> Hay{" "}
                         <strong>
                           {diag.sameNameGroupsHint.toLocaleString("es-ES")} grupos (
-                          {diag.sameNameFilesHint.toLocaleString("es-ES")} fotos)
+                          {diag.sameNameFilesHint.toLocaleString("es-ES")}{" "}
+                          {mediaNoun})
                         </strong>{" "}
                         con el <strong>mismo nombre base</strong> pero distinto peso
-                        en bytes. Esto pasa constantemente al copiar fotos entre
-                        iPhone/Android/PC (conversión HEIC ↔ JPG, cambios en metadatos
-                        EXIF o recompresión de apps).
+                        en bytes. Esto pasa constantemente al copiar archivos entre
+                        iPhone/Android/PC (recompresión de Google Fotos, conversión
+                        HEIC ↔ JPG o cambios en metadatos).
                       </p>
                     ) : (
                       <p>
-                        Si sabes que hay fotos repetidas, lo más probable es que
-                        hayan cambiado de tamaño o formato entre dispositivos
-                        (WhatsApp, iCloud/Google Fotos, HEIC ↔ JPG o metadatos EXIF
-                        modificados). Prueba con el modo <strong>Visual (dHash)</strong>{" "}
-                        o <strong>Mismo nombre</strong>:
+                        Si sabes que hay {mediaNoun}{" "}
+                        {mediaNoun === "fotos" ? "repetidas" : "repetidos"}, lo más
+                        probable es que hayan cambiado de tamaño o formato entre
+                        dispositivos (WhatsApp, iCloud/Google Fotos, recompresión o
+                        metadatos modificados). Prueba con el modo{" "}
+                        <strong>Visual</strong> o <strong>Mismo nombre</strong>:
                       </p>
                     )}
 

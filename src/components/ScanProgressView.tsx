@@ -1,55 +1,80 @@
 import { Loader2, Square } from "lucide-react";
-import type { ScanProgress } from "../types";
+import type { MediaFilter, ScanProgress } from "../types";
 
 interface ScanProgressViewProps {
   rootDir: string;
+  mediaFilter: MediaFilter;
   progress: ScanProgress | null;
   onCancel: () => void;
 }
 
-const PHASE_LABELS: Record<
-  ScanProgress["phase"],
-  { step: string; title: string; desc: string }
-> = {
-  walking: {
-    step: "Fase 1",
-    title: "Recorriendo carpetas y subcarpetas",
-    desc: "Indexando fotos y agrupando metadatos sin descargar archivos completos...",
-  },
-  partial_hash: {
-    step: "Fase 2",
-    title: "Calculando huella rápida (primeros y últimos 16 KB)",
-    desc: "Filtrando candidatos que comparten el mismo tamaño exacto...",
-  },
-  full_hash: {
-    step: "Fase 3",
-    title: "Verificación criptográfica BLAKE3 completa",
-    desc: "Confirmando bit a bit los duplicados exactos...",
-  },
-  visual_hash: {
-    step: "Fase 2",
-    title: "Calculando huella visual perceptual (dHash)",
-    desc: "Analizando miniaturas EXIF y caché SQLite para localizar candidatos visuales...",
-  },
-  visual_verify: {
-    step: "Fase 3",
-    title: "Verificando píxeles y color RGB real",
-    desc: "Descartando ráfagas y falsos positivos comprobando color y estructura real...",
-  },
-  finalizing: {
-    step: "Finalizando",
-    title: "Organizando grupos y carpetas origen",
-    desc: "Leyendo dimensiones desde cabeceras y preparando la vista...",
-  },
-};
+function getPhaseLabels(
+  mediaFilter: MediaFilter
+): Record<ScanProgress["phase"], { step: string; title: string; desc: string }> {
+  const isVideos = mediaFilter === "videos";
+  const isAll = mediaFilter === "all";
+  const itemPlural = isVideos ? "vídeos" : isAll ? "fotos y vídeos" : "fotos";
+
+  return {
+    walking: {
+      step: "Fase 1",
+      title: "Recorriendo carpetas y subcarpetas",
+      desc: `Indexando ${itemPlural} y agrupando metadatos sin descargar archivos completos...`,
+    },
+    partial_hash: {
+      step: "Fase 2",
+      title: "Calculando huella rápida (primeros y últimos 16 KB)",
+      desc: "Filtrando candidatos que comparten el mismo tamaño exacto...",
+    },
+    full_hash: {
+      step: "Fase 3",
+      title: "Verificación criptográfica BLAKE3 completa",
+      desc: "Confirmando bit a bit los duplicados exactos...",
+    },
+    visual_hash: {
+      step: "Fase 2",
+      title: isVideos
+        ? "Extrayendo huella visual de vídeos (3 fotogramas)"
+        : "Calculando huella visual perceptual (dHash)",
+      desc: isVideos
+        ? "Extrayendo 3 fotogramas clave (15%, 50%, 85%) con ffmpeg y caché SQLite..."
+        : isAll
+        ? "Analizando miniaturas EXIF, fotogramas clave (ffmpeg) y caché SQLite..."
+        : "Analizando miniaturas EXIF y caché SQLite para localizar candidatos visuales...",
+    },
+    visual_verify: {
+      step: "Fase 3",
+      title: isVideos
+        ? "Verificando fotogramas, color RGB y duración"
+        : "Verificando píxeles y color RGB real",
+      desc: isVideos
+        ? "Descartando falsos positivos comprobando color RGB y duración compatible..."
+        : "Descartando ráfagas y falsos positivos comprobando color y estructura real...",
+    },
+    finalizing: {
+      step: "Finalizando",
+      title: "Organizando grupos y carpetas origen",
+      desc: isVideos
+        ? "Recopilando metadatos de vídeos y preparando la vista..."
+        : "Leyendo dimensiones desde cabeceras y preparando la vista...",
+    },
+  };
+}
 
 export function ScanProgressView({
   rootDir,
+  mediaFilter,
   progress,
   onCancel,
 }: ScanProgressViewProps) {
   const phaseKey = progress?.phase ?? "walking";
-  const phase = PHASE_LABELS[phaseKey];
+  const phase = getPhaseLabels(mediaFilter)[phaseKey];
+  const detectedLabel =
+    mediaFilter === "videos"
+      ? "Vídeos detectados"
+      : mediaFilter === "all"
+      ? "Archivos detectados"
+      : "Fotos detectadas";
   const pct =
     progress && progress.total > 0
       ? Math.min(100, Math.round((progress.processed / progress.total) * 100))
@@ -100,7 +125,7 @@ export function ScanProgressView({
           </div>
           <div className="mt-2 flex items-center justify-between text-xs text-stone-500 dark:text-zinc-400 tabular-nums">
             <span>
-              Fotos detectadas:{" "}
+              {detectedLabel}:{" "}
               <strong className="font-semibold text-stone-800 dark:text-zinc-100">
                 {(progress?.filesFound ?? 0).toLocaleString("es-ES")}
               </strong>

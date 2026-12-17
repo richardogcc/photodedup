@@ -197,7 +197,7 @@ export function EmptyWelcome({
                   <FolderOpen className="h-4 w-4 text-amber-400 dark:text-zinc-950" />
                   {runtimeMode === "demo"
                     ? "Abrir biblioteca de ejemplo (Ugreen NAS)"
-                    : "Seleccionar carpeta de fotos..."}
+                    : "Seleccionar carpeta de fotos y vídeos..."}
                 </button>
               )}
             </div>

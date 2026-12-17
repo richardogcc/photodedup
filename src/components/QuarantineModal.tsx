@@ -49,7 +49,7 @@ export function ConfirmQuarantineModal({
             </div>
             <div>
               <h2 className="text-base font-semibold text-stone-900 dark:text-zinc-100">
-                Mover {selectedCount} foto{selectedCount === 1 ? "" : "s"} a
+                Mover {selectedCount} archivo{selectedCount === 1 ? "" : "s"} a
                 cuarentena
               </h2>
               <p className="text-xs text-stone-500 dark:text-zinc-400">
@@ -206,7 +206,7 @@ export function QuarantineHistoryModal({
                         {formatIsoDate(batch.createdAt)}
                       </p>
                       <p className="mt-0.5 text-xs text-stone-600 dark:text-zinc-300 tabular-nums">
-                        {batch.fileCount} foto{batch.fileCount === 1 ? "" : "s"} ·{" "}
+                        {batch.fileCount} archivo{batch.fileCount === 1 ? "" : "s"} ·{" "}
                         <strong>{formatBytes(batch.totalBytes)}</strong>
                       </p>
                       <p className="mt-1 font-mono-path text-[11px] text-stone-400 dark:text-zinc-500">
