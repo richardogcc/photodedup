@@ -1,3 +1,5 @@
+mod cache;
+mod exif_thumb;
 mod models;
 mod quarantine;
 mod scanner;
@@ -7,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::models::{
@@ -16,6 +18,13 @@ use crate::models::{
 
 struct ScanControl {
     cancel_flag: Arc<AtomicBool>,
+}
+
+fn resolve_cache_db_path(app: &AppHandle) -> Option<PathBuf> {
+    app.path()
+        .app_cache_dir()
+        .ok()
+        .map(|dir| dir.join("photodedup_cache.db"))
 }
 
 #[tauri::command]
@@ -29,9 +38,10 @@ async fn scan_directory(
     let cancel = Arc::clone(&control.cancel_flag);
     let root_path = PathBuf::from(root_dir);
     let mode = scan_mode.unwrap_or(ScanMode::Exact);
+    let cache_path = resolve_cache_db_path(&app);
 
     tauri::async_runtime::spawn_blocking(move || {
-        scanner::scan_directory(&root_path, mode, cancel, |progress| {
+        scanner::scan_directory(&root_path, mode, cache_path.as_deref(), cancel, |progress| {
             let _ = app.emit("scan-progress", progress);
         })
     })
@@ -42,6 +52,16 @@ async fn scan_directory(
 #[tauri::command]
 fn cancel_scan(control: State<'_, ScanControl>) {
     control.cancel_flag.store(true, Ordering::Relaxed);
+}
+
+#[tauri::command]
+async fn clear_scan_cache(app: AppHandle) -> Result<usize, String> {
+    let Some(cache_path) = resolve_cache_db_path(&app) else {
+        return Ok(0);
+    };
+    tauri::async_runtime::spawn_blocking(move || cache::ScanCache::clear_all(&cache_path))
+        .await
+        .map_err(|e| format!("Error limpiando caché: {}", e))?
 }
 
 #[tauri::command]
@@ -108,6 +128,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             scan_directory,
             cancel_scan,
+            clear_scan_cache,
             get_thumbnail,
             quarantine_files,
             list_quarantine_batches,

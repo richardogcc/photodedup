@@ -63,6 +63,8 @@ pub struct ScanDiagnostics {
     pub same_size_candidates: usize,
     pub same_name_groups_hint: usize,
     pub same_name_files_hint: usize,
+    pub cache_hits: usize,
+    pub exif_thumb_hits: usize,
     pub walk_errors: usize,
     pub read_errors: usize,
     pub skipped_symlinks: usize,

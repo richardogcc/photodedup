@@ -36,6 +36,8 @@ export interface ScanDiagnostics {
   sameSizeCandidates: number;
   sameNameGroupsHint: number;
   sameNameFilesHint: number;
+  cacheHits: number;
+  exifThumbHits: number;
   walkErrors: number;
   readErrors: number;
   skippedSymlinks: number;

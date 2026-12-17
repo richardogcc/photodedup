@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import {
   cancelActiveScan,
+  clearScanCache,
   deleteQuarantineBatch,
   listQuarantineBatches,
   pickFolderDialog,
@@ -466,6 +467,20 @@ export default function App() {
     }
   };
 
+  const handleClearCache = async () => {
+    try {
+      const removed = await clearScanCache();
+      showToast(
+        "success",
+        removed > 0
+          ? `Caché SQLite vaciada (${removed.toLocaleString("es-ES")} registros eliminados).`
+          : "La caché SQLite ya estaba vacía."
+      );
+    } catch (err) {
+      showToast("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const hasUnsafeSelection = selectionStats.unsafeGroupHashes.size > 0;
   const diag = scanResult?.diagnostics;
 
@@ -479,6 +494,7 @@ export default function App() {
         quarantineCount={quarantineBatches.length}
         darkMode={darkMode}
         onToggleDarkMode={() => setDarkMode((d) => !d)}
+        onClearCache={handleClearCache}
         onPickFolder={handlePickFolder}
         onRescan={() => rootDir && runScan(rootDir, scanMode)}
         onCancelScan={handleCancelScan}
@@ -706,9 +722,19 @@ export default function App() {
                   % omitidas por tamaño único
                 </span>
               )}
+              {diag && diag.exifThumbHits > 0 && scanResult.scanMode === "visual" && (
+                <span className="text-emerald-600 dark:text-emerald-400">
+                  {diag.exifThumbHits.toLocaleString("es-ES")} por miniatura EXIF
+                </span>
+              )}
+              {diag && diag.cacheHits > 0 && (
+                <span className="text-amber-700 dark:text-amber-400">
+                  {diag.cacheHits.toLocaleString("es-ES")} desde caché SQLite
+                </span>
+              )}
               {diag && diag.undecodableVisual > 0 && scanResult.scanMode === "visual" && (
                 <span>
-                  {diag.undecodableVisual} formatos no decodificables (HEIC/RAW)
+                  {diag.undecodableVisual} sin decodificar (HEIC/RAW)
                 </span>
               )}
               {diag && diag.readErrors + diag.walkErrors > 0 && (

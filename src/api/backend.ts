@@ -177,6 +177,8 @@ function buildDemoScanResult(mode: ScanMode): ScanResult {
       sameSizeCandidates: 122,
       sameNameGroupsHint: 4,
       sameNameFilesHint: 10,
+      cacheHits: 0,
+      exifThumbHits: mode === "visual" ? 9840 : 0,
       walkErrors: 0,
       readErrors: 0,
       skippedSymlinks: 0,
@@ -349,4 +351,10 @@ export async function revealInFolder(path: string): Promise<void> {
   if (!isTauriRuntime()) return;
   const { invoke } = await import("@tauri-apps/api/core");
   await invoke("reveal_in_folder", { path });
+}
+
+export async function clearScanCache(): Promise<number> {
+  if (!isTauriRuntime()) return 0;
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<number>("clear_scan_cache");
 }

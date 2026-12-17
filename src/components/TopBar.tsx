@@ -1,5 +1,6 @@
 import {
   ArchiveRestore,
+  Database,
   Eye,
   FileText,
   Fingerprint,
@@ -21,6 +22,7 @@ interface TopBarProps {
   quarantineCount: number;
   darkMode: boolean;
   onToggleDarkMode: () => void;
+  onClearCache: () => void;
   onPickFolder: () => void;
   onRescan: () => void;
   onCancelScan: () => void;
@@ -61,6 +63,7 @@ export function TopBar({
   quarantineCount,
   darkMode,
   onToggleDarkMode,
+  onClearCache,
   onPickFolder,
   onRescan,
   onCancelScan,
@@ -163,8 +166,20 @@ export function TopBar({
         )}
       </div>
 
-      {/* Right Controls: Theme Toggle + Quarantine */}
+      {/* Right Controls: Clear Cache + Theme Toggle + Quarantine */}
       <div className="flex items-center gap-2 shrink-0">
+        <button
+          id="btn-clear-cache"
+          type="button"
+          onClick={onClearCache}
+          disabled={scanning}
+          title="Vaciar caché local SQLite (forzar recálculo de hashes)"
+          aria-label="Vaciar caché local SQLite"
+          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-stone-200 bg-white text-stone-500 transition hover:border-stone-300 hover:bg-stone-50 hover:text-stone-900 disabled:opacity-45 dark:border-zinc-800 dark:bg-[#1B1B1F] dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-amber-400"
+        >
+          <Database className="h-3.5 w-3.5" />
+        </button>
+
         <button
           id="btn-toggle-theme"
           type="button"
