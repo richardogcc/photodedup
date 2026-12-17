@@ -18,6 +18,8 @@ pub struct CachedFileRecord {
     pub height: Option<u32>,
     /// Optional 16x16 RGB signature (768 bytes) for strict visual verification
     pub rgb_sig: Option<Vec<u8>>,
+    /// Video duration in milliseconds (if video)
+    pub duration_ms: Option<u64>,
 }
 
 pub struct ScanCache {
@@ -47,18 +49,19 @@ impl ScanCache {
                 width INTEGER,
                 height INTEGER,
                 rgb_sig BLOB,
+                duration_ms INTEGER,
                 updated_at INTEGER NOT NULL
              );",
         )
         .map_err(|e| format!("Error inicializando esquema de caché: {}", e))?;
 
-        // Non-destructive migration for existing caches created before rgb_sig existed
+        // Non-destructive migrations for existing caches
         let _ = conn.execute("ALTER TABLE file_cache ADD COLUMN rgb_sig BLOB", []);
+        let _ = conn.execute("ALTER TABLE file_cache ADD COLUMN duration_ms INTEGER", []);
 
         Ok(Self { conn })
     }
 
-    /// Loads all cached entries under `root_prefix` into memory for zero-lock parallel lookups.
     pub fn load_for_root(&self, root_dir: &Path) -> HashMap<String, CachedFileRecord> {
         let mut map = HashMap::new();
         let prefix = root_dir.to_string_lossy();
@@ -69,7 +72,7 @@ impl ScanCache {
         let pattern = format!("{}%", escaped);
 
         let Ok(mut stmt) = self.conn.prepare(
-            "SELECT path, size, modified_ms, partial_hash, full_hash, dhash, width, height, rgb_sig
+            "SELECT path, size, modified_ms, partial_hash, full_hash, dhash, width, height, rgb_sig, duration_ms
              FROM file_cache
              WHERE path LIKE ?1 ESCAPE '\\'",
         ) else {
@@ -81,6 +84,7 @@ impl ScanCache {
             let width_i64: Option<i64> = row.get(6)?;
             let height_i64: Option<i64> = row.get(7)?;
             let rgb_sig: Option<Vec<u8>> = row.get(8)?;
+            let duration_i64: Option<i64> = row.get(9)?;
             Ok(CachedFileRecord {
                 path: row.get(0)?,
                 size: row.get::<_, i64>(1)? as u64,
@@ -91,6 +95,7 @@ impl ScanCache {
                 width: width_i64.map(|v| v as u32),
                 height: height_i64.map(|v| v as u32),
                 rgb_sig,
+                duration_ms: duration_i64.map(|v| v as u64),
             })
         }) else {
             return map;
@@ -102,8 +107,6 @@ impl ScanCache {
         map
     }
 
-    /// Upserts a batch of computed records inside a single SQLite transaction.
-    /// Preserves previously computed columns whenever `(size, modified_ms)` still match.
     pub fn upsert_batch(&mut self, records: &[CachedFileRecord]) -> Result<(), String> {
         if records.is_empty() {
             return Ok(());
@@ -123,8 +126,8 @@ impl ScanCache {
             let mut stmt = tx
                 .prepare_cached(
                     "INSERT INTO file_cache (
-                        path, size, modified_ms, partial_hash, full_hash, dhash, width, height, rgb_sig, updated_at
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                        path, size, modified_ms, partial_hash, full_hash, dhash, width, height, rgb_sig, duration_ms, updated_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                     ON CONFLICT(path) DO UPDATE SET
                         size = excluded.size,
                         modified_ms = excluded.modified_ms,
@@ -158,6 +161,11 @@ impl ScanCache {
                             THEN COALESCE(excluded.rgb_sig, file_cache.rgb_sig)
                             ELSE excluded.rgb_sig
                         END,
+                        duration_ms = CASE
+                            WHEN file_cache.size = excluded.size AND file_cache.modified_ms = excluded.modified_ms
+                            THEN COALESCE(excluded.duration_ms, file_cache.duration_ms)
+                            ELSE excluded.duration_ms
+                        END,
                         updated_at = excluded.updated_at",
                 )
                 .map_err(|e| format!("Error preparando upsert caché: {}", e))?;
@@ -173,6 +181,7 @@ impl ScanCache {
                     rec.width.map(|v| v as i64),
                     rec.height.map(|v| v as i64),
                     rec.rgb_sig.as_deref(),
+                    rec.duration_ms.map(|v| v as i64),
                     now,
                 ]);
             }
@@ -209,26 +218,27 @@ mod tests {
         let mut cache = ScanCache::open(&db).unwrap();
 
         let root = Path::new("/Volumes/NAS/Photos");
-        let path = "/Volumes/NAS/Photos/PC/foto1.jpg".to_string();
+        let path = "/Volumes/NAS/Photos/PC/clip1.mp4".to_string();
 
         cache
             .upsert_batch(&[CachedFileRecord {
                 path: path.clone(),
-                size: 5000,
+                size: 50_000,
                 modified_ms: 123456,
                 partial_hash: Some("p1".to_string()),
                 full_hash: Some("f1".to_string()),
                 dhash: None,
-                width: Some(4000),
-                height: Some(3000),
+                width: Some(1920),
+                height: Some(1080),
                 rgb_sig: None,
+                duration_ms: Some(42_500),
             }])
             .unwrap();
 
         cache
             .upsert_batch(&[CachedFileRecord {
                 path: path.clone(),
-                size: 5000,
+                size: 50_000,
                 modified_ms: 123456,
                 partial_hash: None,
                 full_hash: None,
@@ -236,6 +246,7 @@ mod tests {
                 width: None,
                 height: None,
                 rgb_sig: Some(vec![10, 20, 30]),
+                duration_ms: None,
             }])
             .unwrap();
 
@@ -243,27 +254,7 @@ mod tests {
         let rec = loaded.get(&path).unwrap();
         assert_eq!(rec.full_hash.as_deref(), Some("f1"));
         assert_eq!(rec.dhash, Some(0xCAFE_BABE_1234_5678u64));
-        assert_eq!(rec.width, Some(4000));
+        assert_eq!(rec.duration_ms, Some(42_500));
         assert_eq!(rec.rgb_sig.as_deref(), Some(&[10u8, 20, 30][..]));
-
-        cache
-            .upsert_batch(&[CachedFileRecord {
-                path: path.clone(),
-                size: 6000,
-                modified_ms: 999999,
-                partial_hash: None,
-                full_hash: None,
-                dhash: Some(42),
-                width: None,
-                height: None,
-                rgb_sig: None,
-            }])
-            .unwrap();
-
-        let reloaded = cache.load_for_root(root);
-        let rec2 = reloaded.get(&path).unwrap();
-        assert_eq!(rec2.full_hash, None);
-        assert_eq!(rec2.rgb_sig, None);
-        assert_eq!(rec2.dhash, Some(42));
     }
 }

@@ -1,24 +1,39 @@
 import {
   Eye,
   FileText,
+  Film,
   Fingerprint,
   FolderOpen,
   FolderSearch,
+  Image as ImageIcon,
+  Layers2,
   ShieldCheck,
   SlidersHorizontal,
   Zap,
 } from "lucide-react";
 import type { RuntimeMode } from "../api/backend";
-import type { ScanMode } from "../types";
+import type { MediaFilter, ScanMode } from "../types";
 
 interface EmptyWelcomeProps {
   runtimeMode: RuntimeMode;
   defaultNasRoot: string | null;
   scanMode: ScanMode;
   onScanModeChange: (mode: ScanMode) => void;
+  mediaFilter: MediaFilter;
+  onMediaFilterChange: (filter: MediaFilter) => void;
   onPickFolder: () => void;
   onScanDefaultNas?: () => void;
 }
+
+const MEDIA_PILLS: Array<{
+  id: MediaFilter;
+  label: string;
+  icon: typeof ImageIcon;
+}> = [
+  { id: "photos", label: "Solo fotos", icon: ImageIcon },
+  { id: "videos", label: "Solo vídeos", icon: Film },
+  { id: "all", label: "Fotos + Vídeos", icon: Layers2 },
+];
 
 const MODE_CARDS: Array<{
   id: ScanMode;
@@ -29,19 +44,19 @@ const MODE_CARDS: Array<{
   {
     id: "exact",
     title: "Exacto (BLAKE3)",
-    desc: "Copias idénticas bit a bit. Rápido y 100% seguro.",
+    desc: "Copias idénticas bit a bit (fotos y vídeos). Rápido y 100% seguro.",
     icon: Fingerprint,
   },
   {
     id: "filename",
     title: "Mismo nombre",
-    desc: "Instantáneo. Detecta HEIC vs JPG, cambios de EXIF o sufijos (1).",
+    desc: "Instantáneo. Detecta HEIC vs JPG, cambios EXIF o sufijos (1).",
     icon: FileText,
   },
   {
     id: "visual",
     title: "Visual (dHash)",
-    desc: "Miniaturas EXIF + dHash. Detecta recomprimidas o de WhatsApp.",
+    desc: "Miniaturas EXIF en fotos y 3 fotogramas clave + duración en vídeos.",
     icon: Eye,
   },
 ];
@@ -51,6 +66,8 @@ export function EmptyWelcome({
   defaultNasRoot,
   scanMode,
   onScanModeChange,
+  mediaFilter,
+  onMediaFilterChange,
   onPickFolder,
   onScanDefaultNas,
 }: EmptyWelcomeProps) {
@@ -72,13 +89,44 @@ export function EmptyWelcome({
 
             <div className="space-y-2">
               <h2 className="text-2xl font-semibold tracking-tight text-stone-900 dark:text-zinc-100">
-                Limpia fotos duplicadas entre dispositivos sin miedo
+                Limpia fotos y vídeos duplicados entre dispositivos sin miedo
               </h2>
               <p className="text-sm leading-relaxed text-stone-600 dark:text-zinc-400">
-                Selecciona la carpeta raíz donde guardas las fotos de tu PC y tus
-                móviles. Elige el modo de detección y decide en bloque qué carpeta
-                conservar.
+                Selecciona qué tipo de archivos analizar, elige el modo de
+                detección y decide en bloque qué carpeta conservar.
               </p>
+            </div>
+
+            {/* Media Type Selector */}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-medium text-stone-500 dark:text-zinc-400">
+                Analizar:
+              </span>
+              <div
+                className="inline-flex items-center rounded-lg border border-stone-200 bg-stone-100/90 p-0.5 dark:border-zinc-800 dark:bg-[#1B1B1F]"
+                role="group"
+                aria-label="Tipo de contenido a analizar"
+              >
+                {MEDIA_PILLS.map((opt) => {
+                  const Icon = opt.icon;
+                  const active = mediaFilter === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => onMediaFilterChange(opt.id)}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                        active
+                          ? "bg-white text-stone-900 shadow-2xs dark:bg-zinc-800 dark:text-amber-400"
+                          : "text-stone-500 hover:text-stone-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Mode Cards */}

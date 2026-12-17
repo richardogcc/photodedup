@@ -1,4 +1,5 @@
 export type ScanMode = "exact" | "filename" | "visual";
+export type MediaFilter = "photos" | "videos" | "all";
 
 export interface PhotoFile {
   id: string;
@@ -10,8 +11,10 @@ export interface PhotoFile {
   size: number;
   modifiedMs: number;
   extension: string;
+  mediaType: "photo" | "video" | string;
   width: number | null;
   height: number | null;
+  durationMs: number | null;
 }
 
 export interface DuplicateGroup {
@@ -48,6 +51,7 @@ export interface ScanDiagnostics {
 export interface ScanResult {
   rootDir: string;
   scanMode: ScanMode;
+  mediaFilter: MediaFilter;
   totalPhotosScanned: number;
   skippedUniqueSize: number;
   partialHashed: number;

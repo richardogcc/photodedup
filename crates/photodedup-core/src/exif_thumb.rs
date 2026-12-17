@@ -21,7 +21,7 @@ pub struct VisualHashOutcome {
     pub height: Option<u32>,
 }
 
-fn compute_dhash_from_image(img: &DynamicImage) -> u64 {
+pub(crate) fn compute_dhash_from_image(img: &DynamicImage) -> u64 {
     let gray = img.resize_exact(9, 8, FilterType::Triangle).to_luma8();
     let mut hash: u64 = 0;
     let mut bit: u32 = 0;
@@ -38,7 +38,7 @@ fn compute_dhash_from_image(img: &DynamicImage) -> u64 {
     hash
 }
 
-fn compute_rgb_sig_from_image(img: &DynamicImage) -> Vec<u8> {
+pub(crate) fn compute_rgb_sig_from_image(img: &DynamicImage) -> Vec<u8> {
     img.resize_exact(RGB_SIG_DIM, RGB_SIG_DIM, FilterType::Triangle)
         .to_rgb8()
         .into_raw()

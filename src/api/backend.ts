@@ -1,5 +1,6 @@
 import type {
   DuplicateGroup,
+  MediaFilter,
   QuarantineBatch,
   QuarantineRequestItem,
   QuarantineResult,
@@ -125,24 +126,35 @@ const DEMO_THUMBS: Record<string, string> = {
   "4b81d3f09e7a": makeSvgPhoto("Cumpleaños en familia", "#457b9d", "#1d3557", "#a8dadc", "4000 × 3000"),
   "c3e910a77f22": makeSvgPhoto("Ruta Picos de Europa", "#52796f", "#2f3e46", "#cad2c5", "6000 × 4000"),
   "d1208b6f4e11": makeSvgPhoto("Playa de Bolonia", "#0077b6", "#023e8a", "#90e0ef", "4032 × 3024"),
+  "v8a3f90c21ee": makeSvgPhoto("Vídeo · Fiesta en la playa", "#7b2cbf", "#1b263b", "#ff9f1c", "1920 × 1080 · 0:42"),
 };
 
 let demoBatches: QuarantineBatch[] = [];
 let demoQuarantinedPaths = new Set<string>();
 
-function buildDemoScanResult(mode: ScanMode): ScanResult {
+function buildDemoScanResult(mode: ScanMode, mediaFilter: MediaFilter): ScanResult {
   const root = "/Volumes/personal_folder/Photos";
   const now = Date.now();
   const day = 86_400_000;
 
   const rawGroups: Array<{
     shortHash: string;
+    mediaType: "photo" | "video";
     matchKind: "exact" | "filename" | "visual";
     similarityPct: number | null;
-    copies: Array<{ rel: string; size: number; w: number; h: number; ext: string; daysAgo: number }>;
+    copies: Array<{
+      rel: string;
+      size: number;
+      w: number;
+      h: number;
+      ext: string;
+      daysAgo: number;
+      durationMs?: number | null;
+    }>;
   }> = [
     {
       shortHash: "9f2a4c8e1b0d",
+      mediaType: "photo",
       matchKind: mode === "filename" ? "filename" : mode === "visual" ? "visual" : "exact",
       similarityPct: mode === "filename" ? null : 100,
       copies: [
@@ -153,6 +165,7 @@ function buildDemoScanResult(mode: ScanMode): ScanResult {
     },
     {
       shortHash: "c3e910a77f22",
+      mediaType: "photo",
       matchKind: mode === "filename" ? "filename" : mode === "visual" ? "visual" : "exact",
       similarityPct: mode === "filename" ? null : 98,
       copies: [
@@ -162,6 +175,7 @@ function buildDemoScanResult(mode: ScanMode): ScanResult {
     },
     {
       shortHash: "4b81d3f09e7a",
+      mediaType: "photo",
       matchKind: mode === "filename" ? "filename" : mode === "visual" ? "visual" : "exact",
       similarityPct: mode === "filename" ? null : 95,
       copies: [
@@ -172,6 +186,7 @@ function buildDemoScanResult(mode: ScanMode): ScanResult {
     },
     {
       shortHash: "d1208b6f4e11",
+      mediaType: "photo",
       matchKind: mode === "filename" ? "filename" : mode === "visual" ? "visual" : "exact",
       similarityPct: mode === "filename" ? null : 100,
       copies: [
@@ -179,10 +194,22 @@ function buildDemoScanResult(mode: ScanMode): ScanResult {
         { rel: "iPhone_15_Pro/DCIM/2025_07/IMG_5190.jpg", size: 5_380_024, w: 4032, h: 3024, ext: "jpg", daysAgo: 144 },
       ],
     },
+    {
+      shortHash: "v8a3f90c21ee",
+      mediaType: "video",
+      matchKind: mode === "filename" ? "filename" : mode === "visual" ? "visual" : "exact",
+      similarityPct: mode === "filename" ? null : 99,
+      copies: [
+        { rel: "MobileBackup/2025/VID_20250814_211022.mp4", size: 148_900_120, w: 1920, h: 1080, ext: "mp4", daysAgo: 90, durationMs: 42_300 },
+        { rel: "GPhotos/2025/VID_20250814_211022.mp4", size: mode === "exact" ? 148_900_120 : 62_450_000, w: 1920, h: 1080, ext: "mp4", daysAgo: 88, durationMs: 42_100 },
+      ],
+    },
   ];
 
   const groups: DuplicateGroup[] = [];
   for (const g of rawGroups) {
+    if (mediaFilter === "photos" && g.mediaType !== "photo") continue;
+    if (mediaFilter === "videos" && g.mediaType !== "video") continue;
     const activeFiles = g.copies
       .filter((c) => !demoQuarantinedPaths.has(`${root}/${c.rel}`))
       .map((c) => {
@@ -200,8 +227,10 @@ function buildDemoScanResult(mode: ScanMode): ScanResult {
           size: c.size,
           modifiedMs: now - c.daysAgo * day,
           extension: c.ext,
+          mediaType: g.mediaType,
           width: c.w,
           height: c.h,
+          durationMs: c.durationMs ?? null,
         };
       });
 
@@ -247,7 +276,8 @@ function buildDemoScanResult(mode: ScanMode): ScanResult {
   return {
     rootDir: root,
     scanMode: mode,
-    totalPhotosScanned: 11_255,
+    mediaFilter,
+    totalPhotosScanned: mediaFilter === "videos" ? 1_420 : mediaFilter === "all" ? 12_675 : 11_255,
     skippedUniqueSize: 11_133,
     partialHashed: 122,
     fullHashed: 14,
@@ -277,6 +307,10 @@ function buildDemoScanResult(mode: ScanMode): ScanResult {
 // Public API (transparently bridges Tauri v2, Docker HTTP API, or Demo fallback)
 // ---------------------------------------------------------------------------
 
+export function getFileStreamUrl(path: string): string {
+  return `/api/file?path=${encodeURIComponent(path)}`;
+}
+
 export async function browseServerDirs(path?: string): Promise<ServerBrowseResult> {
   const qs = path ? `?path=${encodeURIComponent(path)}` : "";
   return apiJson<ServerBrowseResult>(`/api/dirs${qs}`);
@@ -288,7 +322,7 @@ export async function pickFolderDialog(): Promise<string | null> {
     const selected = await open({
       directory: true,
       multiple: false,
-      title: "Selecciona la carpeta raíz de fotos (NAS o local)",
+      title: "Selecciona la carpeta raíz de fotos y vídeos (NAS o local)",
     });
     return typeof selected === "string" ? selected : null;
   }
@@ -301,6 +335,7 @@ export async function pickFolderDialog(): Promise<string | null> {
 export async function startScan(
   rootDir: string,
   scanMode: ScanMode,
+  mediaFilter: MediaFilter,
   onProgress: (progress: ScanProgress) => void
 ): Promise<ScanResult> {
   if (detectedRuntime.mode === "tauri") {
@@ -310,7 +345,11 @@ export async function startScan(
       onProgress(event.payload);
     });
     try {
-      return await invoke<ScanResult>("scan_directory", { rootDir, scanMode });
+      return await invoke<ScanResult>("scan_directory", {
+        rootDir,
+        scanMode,
+        mediaFilter,
+      });
     } finally {
       unlisten();
     }
@@ -319,7 +358,7 @@ export async function startScan(
   if (detectedRuntime.mode === "server") {
     await apiJson("/api/scan", {
       method: "POST",
-      body: JSON.stringify({ rootDir, scanMode }),
+      body: JSON.stringify({ rootDir, scanMode, mediaFilter }),
     });
 
     while (true) {
@@ -362,7 +401,7 @@ export async function startScan(
     onProgress(p);
     await new Promise((r) => setTimeout(r, 150));
   }
-  return buildDemoScanResult(scanMode);
+  return buildDemoScanResult(scanMode, mediaFilter);
 }
 
 export async function cancelActiveScan(): Promise<void> {

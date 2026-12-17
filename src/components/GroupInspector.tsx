@@ -7,13 +7,21 @@ import {
   Folder,
   Hash,
   LayoutGrid,
+  Play,
   Trash2,
 } from "lucide-react";
+import { getFileStreamUrl, type RuntimeMode } from "../api/backend";
 import type { DuplicateGroup } from "../types";
-import { folderBadgeClass, formatBytes, formatDate } from "../utils/format";
+import {
+  folderBadgeClass,
+  formatBytes,
+  formatDate,
+  formatVideoDuration,
+} from "../utils/format";
 import { PhotoThumb } from "./PhotoThumb";
 
 interface GroupInspectorProps {
+  runtimeMode: RuntimeMode;
   group: DuplicateGroup | null;
   markedIds: Set<string>;
   onToggleFile: (fileId: string, group: DuplicateGroup) => void;
@@ -24,6 +32,7 @@ interface GroupInspectorProps {
 }
 
 export function GroupInspector({
+  runtimeMode,
   group,
   markedIds,
   onToggleFile,
@@ -45,8 +54,8 @@ export function GroupInspector({
           Selecciona un grupo de duplicados
         </p>
         <p className="mt-1 text-xs text-stone-500 dark:text-zinc-400">
-          Aquí verás la vista previa ampliada y todas las carpetas padre donde
-          existe esta misma foto.
+          Aquí verás la vista previa ampliada (o reproductor de vídeo) y todas
+          las carpetas padre donde existe este archivo.
         </p>
       </aside>
     );
@@ -54,6 +63,8 @@ export function GroupInspector({
 
   const previewFile =
     group.files.find((f) => f.id === previewFileId) ?? group.files[0];
+  const isVideo = previewFile.mediaType === "video";
+  const previewDuration = formatVideoDuration(previewFile.durationMs);
   const markedCount = group.files.filter((f) => markedIds.has(f.id)).length;
   const allMarked = markedCount === group.files.length;
   const maxSize = Math.max(...group.files.map((f) => f.size));
@@ -67,24 +78,43 @@ export function GroupInspector({
 
   return (
     <aside className="flex w-[430px] shrink-0 flex-col border-l border-stone-200/90 bg-white dark:border-zinc-800/90 dark:bg-[#141417]">
-      {/* Preview Image */}
+      {/* Preview Image / Inline Video Player */}
       <div className="border-b border-stone-100 p-4 dark:border-zinc-800/80">
         <div className="relative flex aspect-[16/11] w-full items-center justify-center overflow-hidden rounded-xl border border-stone-200/80 bg-stone-100 dark:border-zinc-800 dark:bg-[#0D0D0F]">
-          <PhotoThumb
-            path={previewFile.path}
-            shortHash={group.shortHash}
-            extension={previewFile.extension}
-            maxDim={900}
-            className="h-full w-full object-contain bg-stone-900/5 dark:bg-black/30"
-            alt={previewFile.fileName}
-          />
-          <span className="absolute left-2.5 top-2.5 rounded-md bg-zinc-950/80 px-2 py-0.5 text-[11px] font-medium text-zinc-100 backdrop-blur-xs">
+          {isVideo && runtimeMode === "server" ? (
+            <video
+              key={previewFile.path}
+              controls
+              preload="metadata"
+              playsInline
+              src={getFileStreamUrl(previewFile.path)}
+              className="h-full w-full bg-black object-contain"
+            />
+          ) : (
+            <PhotoThumb
+              path={previewFile.path}
+              shortHash={group.shortHash}
+              extension={previewFile.extension}
+              maxDim={900}
+              className="h-full w-full object-contain bg-stone-900/5 dark:bg-black/30"
+              alt={previewFile.fileName}
+            />
+          )}
+          <span className="pointer-events-none absolute left-2.5 top-2.5 rounded-md bg-zinc-950/80 px-2 py-0.5 text-[11px] font-medium text-zinc-100 backdrop-blur-xs">
             {group.files.length} copias · {matchBadge}
           </span>
-          <span className="absolute bottom-2 left-2.5 max-w-[85%] truncate rounded-md bg-zinc-950/75 px-2 py-0.5 font-mono-path text-[10px] text-zinc-200 backdrop-blur-xs">
-            {previewFile.topFolder}/{previewFile.fileName}
-          </span>
+          {!(isVideo && runtimeMode === "server") && (
+            <span className="pointer-events-none absolute bottom-2 left-2.5 max-w-[85%] truncate rounded-md bg-zinc-950/75 px-2 py-0.5 font-mono-path text-[10px] text-zinc-200 backdrop-blur-xs">
+              {previewFile.topFolder}/{previewFile.fileName}
+            </span>
+          )}
         </div>
+
+        {isVideo && runtimeMode === "server" && (
+          <p className="mt-1.5 truncate font-mono-path text-[10px] text-stone-500 dark:text-zinc-400">
+            Reproduciendo: {previewFile.topFolder}/{previewFile.fileName}
+          </p>
+        )}
 
         {/* Action Row: Grid Compare + Ignore Group */}
         <div className="mt-2.5 flex items-center gap-2">
@@ -101,7 +131,7 @@ export function GroupInspector({
             id="btn-ignore-group"
             type="button"
             onClick={() => onIgnoreGroup(group)}
-            title="Ocultar este grupo y no tocar ninguna de sus fotos"
+            title="Ocultar este grupo y no tocar ninguno de sus archivos"
             className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-stone-600 transition hover:border-amber-400 hover:text-amber-700 dark:border-zinc-800 dark:bg-[#1B1B1F] dark:text-zinc-400 dark:hover:border-amber-500/40 dark:hover:text-amber-300"
           >
             <EyeOff className="h-3.5 w-3.5" />
@@ -121,10 +151,14 @@ export function GroupInspector({
           </div>
           <div className="border-x border-stone-200/80 dark:border-zinc-800">
             <p className="text-[10px] uppercase tracking-wider text-stone-400 dark:text-zinc-500">
-              Resolución
+              {isVideo && previewDuration ? "Duración / Res." : "Resolución"}
             </p>
             <p className="mt-0.5 text-xs font-semibold text-stone-900 dark:text-zinc-100 tabular-nums">
-              {previewFile.width && previewFile.height
+              {isVideo && previewDuration
+                ? previewFile.width && previewFile.height
+                  ? `${previewDuration} · ${previewFile.height}p`
+                  : previewDuration
+                : previewFile.width && previewFile.height
                 ? `${previewFile.width}×${previewFile.height}`
                 : previewFile.extension.toUpperCase()}
             </p>
@@ -147,8 +181,8 @@ export function GroupInspector({
           <div className="mt-2.5 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-200">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
             <span>
-              Has marcado <strong>todas las copias</strong> de esta foto. Deja al
-              menos una en «Conservar» para no perderla.
+              Has marcado <strong>todas las copias</strong> de este archivo.
+              Deja al menos una en «Conservar» para no perderlo.
             </span>
           </div>
         )}
@@ -161,7 +195,7 @@ export function GroupInspector({
             Ubicaciones encontradas
           </h3>
           <span className="text-[11px] text-stone-400 dark:text-zinc-500">
-            Clic en foto para ampliar
+            {isVideo ? "Clic en miniatura para reproducir" : "Clic en foto para ampliar"}
           </span>
         </div>
 
@@ -169,6 +203,7 @@ export function GroupInspector({
           {group.files.map((file) => {
             const isMarked = markedIds.has(file.id);
             const isPreviewed = previewFile.id === file.id;
+            const fileDur = formatVideoDuration(file.durationMs);
             const isLargest =
               group.files.length > 1 &&
               file.size === maxSize &&
@@ -187,7 +222,11 @@ export function GroupInspector({
                   <button
                     type="button"
                     onClick={() => setPreviewFileId(file.id)}
-                    title="Ampliar esta copia arriba"
+                    title={
+                      file.mediaType === "video"
+                        ? "Cargar este vídeo en el reproductor"
+                        : "Ampliar esta copia arriba"
+                    }
                     className={`relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border transition ${
                       isPreviewed
                         ? "border-amber-500 ring-2 ring-amber-500/30"
@@ -202,6 +241,11 @@ export function GroupInspector({
                       className="h-full w-full"
                       alt={file.fileName}
                     />
+                    {file.mediaType === "video" && (
+                      <span className="absolute inset-0 flex items-center justify-center bg-black/25">
+                        <Play className="h-4 w-4 fill-white text-white drop-shadow" />
+                      </span>
+                    )}
                   </button>
 
                   {/* Copy Info */}
@@ -224,7 +268,7 @@ export function GroupInspector({
                       <button
                         type="button"
                         onClick={() => onRevealFile(file.path)}
-                        title="Copiar ruta / Mostrar archivo"
+                        title="Abrir archivo original / Mostrar en carpeta"
                         className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-stone-500 transition hover:bg-stone-200/60 hover:text-stone-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
                       >
                         <ExternalLink className="h-3 w-3" />
@@ -246,6 +290,14 @@ export function GroupInspector({
                       <span className="font-semibold text-stone-700 dark:text-zinc-200">
                         {formatBytes(file.size)}
                       </span>
+                      {fileDur && (
+                        <>
+                          <span>·</span>
+                          <span className="font-medium text-amber-600 dark:text-amber-400">
+                            {fileDur}
+                          </span>
+                        </>
+                      )}
                       {file.width && file.height && (
                         <>
                           <span>·</span>

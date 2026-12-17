@@ -17,6 +17,20 @@ impl Default for ScanMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaFilter {
+    Photos,
+    Videos,
+    All,
+}
+
+impl Default for MediaFilter {
+    fn default() -> Self {
+        Self::Photos
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PhotoFile {
@@ -29,8 +43,10 @@ pub struct PhotoFile {
     pub size: u64,
     pub modified_ms: u64,
     pub extension: String,
+    pub media_type: String,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    pub duration_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,7 +56,7 @@ pub struct DuplicateGroup {
     pub short_hash: String,
     /// Match classification: "exact", "filename", or "visual"
     pub match_kind: String,
-    /// Similarity percentage (100 for exact, 88..100 for visual, None for filename-only)
+    /// Similarity percentage (100 for exact, 85..100 for visual, None for filename-only)
     pub similarity_pct: Option<u8>,
     pub size: u64,
     pub reclaimable_bytes: u64,
@@ -77,6 +93,7 @@ pub struct ScanDiagnostics {
 pub struct ScanResult {
     pub root_dir: String,
     pub scan_mode: ScanMode,
+    pub media_filter: MediaFilter,
     pub total_photos_scanned: usize,
     pub skipped_unique_size: usize,
     pub partial_hashed: usize,

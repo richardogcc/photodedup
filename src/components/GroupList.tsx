@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowUpDown,
   CheckCircle2,
+  Play,
   Search,
   Trash2,
   X,
@@ -13,7 +14,11 @@ import type {
   GroupFilter,
   GroupSort,
 } from "../types";
-import { folderBadgeClass, formatBytes } from "../utils/format";
+import {
+  folderBadgeClass,
+  formatBytes,
+  formatVideoDuration,
+} from "../utils/format";
 import { PhotoThumb } from "./PhotoThumb";
 
 interface GroupListProps {
@@ -75,7 +80,7 @@ export function GroupList({
                 onSearchChange(e.target.value);
                 setVisibleLimit(PAGE_SIZE);
               }}
-              placeholder="Buscar por nombre de foto o carpeta..."
+              placeholder="Buscar por nombre de archivo o carpeta..."
               className="w-full rounded-lg border border-stone-200 bg-stone-50/70 py-1.5 pl-8 pr-7 text-xs text-stone-900 placeholder:text-stone-400 focus:border-amber-500 focus:bg-white focus:outline-none dark:border-zinc-800 dark:bg-[#1B1B1F] dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-amber-500"
             />
             {searchQuery && (
@@ -188,6 +193,8 @@ export function GroupList({
             const keptCount = group.files.length - markedCount;
             const isUnsafe = unsafeGroupHashes.has(group.hash);
             const firstFile = group.files[0];
+            const isVideo = firstFile.mediaType === "video";
+            const durText = formatVideoDuration(firstFile.durationMs);
 
             return (
               <button
@@ -210,6 +217,12 @@ export function GroupList({
                     className="h-full w-full"
                     alt={firstFile.fileName}
                   />
+                  {isVideo && (
+                    <span className="absolute left-1 top-1 inline-flex items-center gap-0.5 rounded bg-black/80 px-1 py-0.5 text-[9px] font-semibold text-amber-300 tabular-nums">
+                      <Play className="h-2.5 w-2.5 fill-current" />
+                      {durText || "VID"}
+                    </span>
+                  )}
                   <span className="absolute bottom-1 right-1 rounded bg-stone-900/85 px-1.5 py-0.5 text-[10px] font-semibold text-white tabular-nums">
                     ×{group.files.length}
                   </span>
@@ -240,6 +253,14 @@ export function GroupList({
 
                   <div className="mt-0.5 flex items-center gap-2 text-[11px] text-stone-500 dark:text-zinc-400 tabular-nums">
                     <span>máx. {formatBytes(group.size)}</span>
+                    {durText && (
+                      <>
+                        <span>·</span>
+                        <span className="text-amber-600 dark:text-amber-400 font-medium">
+                          {durText}
+                        </span>
+                      </>
+                    )}
                     {firstFile.width && firstFile.height && (
                       <>
                         <span>·</span>

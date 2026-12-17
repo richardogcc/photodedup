@@ -1,6 +1,11 @@
-import { Check, EyeOff, Folder, Trash2, X } from "lucide-react";
+import { Check, ExternalLink, EyeOff, Folder, Play, Trash2, X } from "lucide-react";
 import type { DuplicateGroup } from "../types";
-import { folderBadgeClass, formatBytes, formatDate } from "../utils/format";
+import {
+  folderBadgeClass,
+  formatBytes,
+  formatDate,
+  formatVideoDuration,
+} from "../utils/format";
 import { PhotoThumb } from "./PhotoThumb";
 
 interface CompareGridModalProps {
@@ -8,6 +13,7 @@ interface CompareGridModalProps {
   markedIds: Set<string>;
   onToggleFile: (fileId: string, group: DuplicateGroup) => void;
   onKeepOnlyFile: (fileId: string, group: DuplicateGroup) => void;
+  onRevealFile: (path: string) => void;
   onIgnoreGroup: (group: DuplicateGroup) => void;
   onClose: () => void;
 }
@@ -17,6 +23,7 @@ export function CompareGridModal({
   markedIds,
   onToggleFile,
   onKeepOnlyFile,
+  onRevealFile,
   onIgnoreGroup,
   onClose,
 }: CompareGridModalProps) {
@@ -40,8 +47,8 @@ export function CompareGridModal({
               Comparar {group.files.length} copias lado a lado
             </h2>
             <p className="mt-0.5 text-xs text-stone-500 dark:text-zinc-400">
-              Verifica visualmente que todas sean la misma foto. Si alguna no lo
-              es, déjala en «Conservar» o ignora el grupo entero.
+              Verifica visualmente que todas sean el mismo archivo. Si alguna no
+              lo es, déjala en «Conservar» o ignora el grupo entero.
             </p>
           </div>
 
@@ -71,6 +78,7 @@ export function CompareGridModal({
         <div className="grid flex-1 grid-cols-1 gap-4 overflow-y-auto p-6 sm:grid-cols-2 lg:grid-cols-3">
           {group.files.map((file, idx) => {
             const isMarked = markedIds.has(file.id);
+            const durText = formatVideoDuration(file.durationMs);
             const isLargest =
               group.files.length > 1 &&
               file.size === maxSize &&
@@ -97,6 +105,12 @@ export function CompareGridModal({
                   <span className="absolute left-2 top-2 rounded bg-zinc-950/80 px-1.5 py-0.5 text-[10px] font-semibold text-zinc-100 tabular-nums">
                     #{idx + 1}
                   </span>
+                  {file.mediaType === "video" && (
+                    <span className="absolute bottom-2 left-2 inline-flex items-center gap-1 rounded bg-black/80 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300 tabular-nums">
+                      <Play className="h-2.5 w-2.5 fill-current" />
+                      {durText || "VÍDEO"}
+                    </span>
+                  )}
                   {isLargest && (
                     <span className="absolute right-2 top-2 rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-semibold text-zinc-950">
                       Mayor peso
@@ -106,12 +120,23 @@ export function CompareGridModal({
 
                 <div className="flex flex-1 flex-col justify-between p-3">
                   <div>
-                    <span
-                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${folderBadgeClass(file.topFolder)}`}
-                    >
-                      <Folder className="h-3 w-3" />
-                      {file.topFolder}
-                    </span>
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${folderBadgeClass(file.topFolder)}`}
+                      >
+                        <Folder className="h-3 w-3" />
+                        {file.topFolder}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onRevealFile(file.path)}
+                        title="Abrir archivo original"
+                        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-stone-500 transition hover:bg-stone-200/60 hover:text-stone-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        Ver
+                      </button>
+                    </div>
                     <p className="mt-1.5 truncate text-xs font-semibold text-stone-900 dark:text-zinc-100">
                       {file.fileName}
                     </p>
@@ -122,6 +147,7 @@ export function CompareGridModal({
                       <strong className="text-stone-800 dark:text-zinc-200">
                         {formatBytes(file.size)}
                       </strong>
+                      {durText && ` · ${durText}`}
                       {file.width && file.height && ` · ${file.width}×${file.height}`}
                       {` · ${formatDate(file.modifiedMs)}`}
                     </p>

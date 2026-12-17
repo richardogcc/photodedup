@@ -43,6 +43,7 @@ import type {
   FolderScope,
   GroupFilter,
   GroupSort,
+  MediaFilter,
   QuarantineBatch,
   QuarantineRequestItem,
   ScanMode,
@@ -95,6 +96,7 @@ export default function App() {
 
   const [rootDir, setRootDir] = useState<string | null>(null);
   const [scanMode, setScanMode] = useState<ScanMode>("exact");
+  const [mediaFilter, setMediaFilter] = useState<MediaFilter>("photos");
   const [scanning, setScanning] = useState(false);
   const [progress, setProgress] = useState<ScanProgress | null>(null);
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
@@ -155,10 +157,16 @@ export default function App() {
   }, []);
 
   const runScan = useCallback(
-    async (dir: string, modeOverride?: ScanMode) => {
+    async (
+      dir: string,
+      modeOverride?: ScanMode,
+      mediaOverride?: MediaFilter
+    ) => {
       const effectiveMode = modeOverride ?? scanMode;
+      const effectiveMedia = mediaOverride ?? mediaFilter;
       setRootDir(dir);
       setScanMode(effectiveMode);
+      setMediaFilter(effectiveMedia);
       setScanning(true);
       setProgress(null);
       setMarkedIds(new Set());
@@ -168,7 +176,9 @@ export default function App() {
       setSearchQuery("");
 
       try {
-        const res = await startScan(dir, effectiveMode, (p) => setProgress(p));
+        const res = await startScan(dir, effectiveMode, effectiveMedia, (p) =>
+          setProgress(p)
+        );
         if (res.cancelled) {
           showToast("error", "Escaneo detenido por el usuario.");
           setScanning(false);
@@ -185,7 +195,7 @@ export default function App() {
         setScanning(false);
       }
     },
-    [refreshBatches, scanMode, showToast]
+    [mediaFilter, refreshBatches, scanMode, showToast]
   );
 
   const handlePickFolder = async () => {
@@ -195,7 +205,7 @@ export default function App() {
     }
     const dir = await pickFolderDialog();
     if (dir) {
-      await runScan(dir, scanMode);
+      await runScan(dir, scanMode, mediaFilter);
     }
   };
 
@@ -209,7 +219,14 @@ export default function App() {
   const handleModeChange = (nextMode: ScanMode) => {
     setScanMode(nextMode);
     if (rootDir && !scanning) {
-      void runScan(rootDir, nextMode);
+      void runScan(rootDir, nextMode, mediaFilter);
+    }
+  };
+
+  const handleMediaFilterChange = (nextMedia: MediaFilter) => {
+    setMediaFilter(nextMedia);
+    if (rootDir && !scanning) {
+      void runScan(rootDir, scanMode, nextMedia);
     }
   };
 
@@ -547,6 +564,12 @@ export default function App() {
 
   const hasUnsafeSelection = selectionStats.unsafeGroupHashes.size > 0;
   const diag = scanResult?.diagnostics;
+  const mediaNoun =
+    (scanResult?.mediaFilter ?? mediaFilter) === "videos"
+      ? "vídeos"
+      : (scanResult?.mediaFilter ?? mediaFilter) === "all"
+      ? "archivos"
+      : "fotos";
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[#F6F5F2] text-stone-900 dark:bg-[#0D0D0F] dark:text-zinc-100">
@@ -555,6 +578,8 @@ export default function App() {
         rootDir={rootDir}
         scanMode={scanMode}
         onScanModeChange={handleModeChange}
+        mediaFilter={mediaFilter}
+        onMediaFilterChange={handleMediaFilterChange}
         scanning={scanning}
         quarantineCount={quarantineBatches.length}
         darkMode={darkMode}
@@ -562,7 +587,7 @@ export default function App() {
         onClearCache={handleClearCache}
         onOpenGuide={() => setGuideOpen(true)}
         onPickFolder={handlePickFolder}
-        onRescan={() => rootDir && runScan(rootDir, scanMode)}
+        onRescan={() => rootDir && runScan(rootDir, scanMode, mediaFilter)}
         onCancelScan={handleCancelScan}
         onOpenQuarantineHistory={() => setHistoryOpen(true)}
       />
@@ -606,9 +631,11 @@ export default function App() {
           defaultNasRoot={runtimeInfo.defaultRoot}
           scanMode={scanMode}
           onScanModeChange={setScanMode}
+          mediaFilter={mediaFilter}
+          onMediaFilterChange={setMediaFilter}
           onPickFolder={handlePickFolder}
           onScanDefaultNas={() =>
-            runScan(runtimeInfo.defaultRoot ?? "/photos", scanMode)
+            runScan(runtimeInfo.defaultRoot ?? "/photos", scanMode, mediaFilter)
           }
         />
       ) : scanResult.duplicateGroups.length === 0 ? (
@@ -623,13 +650,14 @@ export default function App() {
                   {scanResult.scanMode === "exact"
                     ? "No se encontraron duplicados exactos (bit a bit)"
                     : scanResult.scanMode === "filename"
-                    ? "No se encontraron fotos con el mismo nombre base"
+                    ? `No se encontraron ${mediaNoun} con el mismo nombre base`
                     : "No se encontraron duplicados visuales"}
                 </h2>
                 <p className="mt-1 text-xs leading-relaxed text-stone-500 dark:text-zinc-400">
                   Se revisaron{" "}
                   <strong className="text-stone-800 dark:text-zinc-200">
-                    {scanResult.totalPhotosScanned.toLocaleString("es-ES")} fotos
+                    {scanResult.totalPhotosScanned.toLocaleString("es-ES")}{" "}
+                    {mediaNoun}
                   </strong>{" "}
                   en {formatDuration(scanResult.durationMs)}.
                 </p>
@@ -761,7 +789,7 @@ export default function App() {
                 <strong className="font-semibold text-stone-900 dark:text-zinc-100">
                   {scanResult.totalPhotosScanned.toLocaleString("es-ES")}
                 </strong>{" "}
-                fotos analizadas
+                {mediaNoun === "fotos" ? "fotos analizadas" : `${mediaNoun} analizados`}
               </span>
               <span className="text-stone-300 dark:text-zinc-700">|</span>
               <span>
@@ -790,7 +818,7 @@ export default function App() {
                           100
                       )
                     : 0}
-                  % omitidas por tamaño único
+                  % omitidos por tamaño único
                 </span>
               )}
               {diag && diag.exifThumbHits > 0 && scanResult.scanMode === "visual" && (
@@ -805,7 +833,7 @@ export default function App() {
               )}
               {diag && diag.undecodableVisual > 0 && scanResult.scanMode === "visual" && (
                 <span>
-                  {diag.undecodableVisual} sin decodificar (HEIC/RAW)
+                  {diag.undecodableVisual} sin decodificar
                 </span>
               )}
               {diag && diag.readErrors + diag.walkErrors > 0 && (
@@ -871,6 +899,7 @@ export default function App() {
             />
 
             <GroupInspector
+              runtimeMode={runtimeInfo.mode}
               group={activeGroup}
               markedIds={markedIds}
               onToggleFile={handleToggleFile}
@@ -966,7 +995,7 @@ export default function App() {
         initialPath={rootDir ?? runtimeInfo.defaultRoot ?? "/photos"}
         onSelect={(path) => {
           setFolderModalOpen(false);
-          void runScan(path, scanMode);
+          void runScan(path, scanMode, mediaFilter);
         }}
         onClose={() => setFolderModalOpen(false)}
       />
@@ -976,6 +1005,7 @@ export default function App() {
         markedIds={markedIds}
         onToggleFile={handleToggleFile}
         onKeepOnlyFile={handleKeepOnlyFile}
+        onRevealFile={handleRevealPath}
         onIgnoreGroup={handleIgnoreGroup}
         onClose={() => setCompareGridOpen(false)}
       />

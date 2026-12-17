@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use photodedup_core::cache::ScanCache;
 use photodedup_core::models::{
-    QuarantineBatch, QuarantineRequestItem, QuarantineResult, RestoreResult, ScanMode, ScanResult,
+    MediaFilter, QuarantineBatch, QuarantineRequestItem, QuarantineResult, RestoreResult, ScanMode,
+    ScanResult,
 };
 use photodedup_core::{quarantine, scanner, thumbnails};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -27,17 +28,26 @@ async fn scan_directory(
     control: State<'_, ScanControl>,
     root_dir: String,
     scan_mode: Option<ScanMode>,
+    media_filter: Option<MediaFilter>,
 ) -> Result<ScanResult, String> {
     control.cancel_flag.store(false, Ordering::Relaxed);
     let cancel = Arc::clone(&control.cancel_flag);
     let root_path = PathBuf::from(root_dir);
     let mode = scan_mode.unwrap_or(ScanMode::Exact);
+    let filter = media_filter.unwrap_or_default();
     let cache_path = resolve_cache_db_path(&app);
 
     tauri::async_runtime::spawn_blocking(move || {
-        scanner::scan_directory(&root_path, mode, cache_path.as_deref(), cancel, |progress| {
-            let _ = app.emit("scan-progress", progress);
-        })
+        scanner::scan_directory(
+            &root_path,
+            mode,
+            filter,
+            cache_path.as_deref(),
+            cancel,
+            |progress| {
+                let _ = app.emit("scan-progress", progress);
+            },
+        )
     })
     .await
     .map_err(|e| format!("Error ejecutando el escaneo: {}", e))?

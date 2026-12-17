@@ -7,10 +7,15 @@ use image::imageops::FilterType;
 use image::ImageFormat;
 
 use crate::exif_thumb::{apply_exif_orientation, read_jpeg_orientation};
+use crate::video::{generate_video_thumbnail_data_url, is_video_path};
 
-/// Generates a lightweight, EXIF-orientation-corrected JPEG data URL thumbnail.
-/// Returns `Ok(None)` gracefully for formats not decoded by the pure-Rust image crate (e.g., HEIC/RAW).
+/// Generates a lightweight JPEG data URL thumbnail for both photos (EXIF-rotated) and videos (via ffmpeg).
+/// Returns `Ok(None)` gracefully for unsupported formats or when ffmpeg is unavailable.
 pub fn generate_thumbnail_data_url(path: &Path, max_dim: u32) -> Result<Option<String>, String> {
+    if is_video_path(path) {
+        return generate_video_thumbnail_data_url(path, max_dim);
+    }
+
     let reader = match image::ImageReader::open(path) {
         Ok(r) => r,
         Err(_) => return Ok(None),

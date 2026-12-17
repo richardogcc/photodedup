@@ -167,27 +167,27 @@ export function GuideModal({ open, onClose }: GuideModalProps) {
                   Nombre (mismo nombre base)
                 </div>
                 <p className="mt-1 text-stone-500 dark:text-zinc-400">
-                  Agrupa archivos que comparten el mismo nombre base ignorando la
-                  extensión y sufijos como <code className="font-mono-path">(1)</code> o{" "}
-                  <code className="font-mono-path">_copia</code> (ej.{" "}
-                  <code className="font-mono-path">20251207_233616.jpg</code> en{" "}
-                  <code className="font-mono-path">GPhotos</code> y en{" "}
-                  <code className="font-mono-path">MobileBackup</code>). Ojo con nombres
-                  genéricos de cámara antigua tipo <code className="font-mono-path">IMG_0001.jpg</code>:
-                  échales un vistazo rápido antes de mandar a cuarentena.
+                  Agrupa archivos del mismo tipo (fotos con fotos, vídeos con vídeos —
+                  nunca mezcla Live Photos <code className="font-mono-path">.JPG</code>{" "}
+                  con <code className="font-mono-path">.MOV</code>) que comparten el
+                  mismo nombre base ignorando la extensión y sufijos como{" "}
+                  <code className="font-mono-path">(1)</code> o{" "}
+                  <code className="font-mono-path">_copia</code>.
                 </p>
               </div>
 
               <div className="rounded-xl border border-stone-200/80 bg-stone-50/60 p-4 dark:border-zinc-800 dark:bg-[#1B1B1F]/70">
                 <div className="flex items-center gap-2 font-semibold text-stone-900 dark:text-zinc-100">
                   <Eye className="h-4 w-4 text-amber-500" />
-                  Visual (huella perceptual dHash ≥ 94%)
+                  Visual (dHash + RGB · Fotos y Vídeos)
                 </div>
                 <p className="mt-1 text-stone-500 dark:text-zinc-400">
-                  Compara cómo se ve la imagen (usando miniaturas EXIF de 96 KB para ir
-                  rápido). Detecta copias recomprimidas o redimensionadas aunque tengan
-                  nombres distintos. Revisa el inspector derecho para confirmar peso y
-                  resolución de cada copia antes de elegir.
+                  En fotos compara miniaturas EXIF de 96 KB + firma de color RGB. En{" "}
+                  <strong>vídeos</strong> (selector superior{" "}
+                  <code className="font-mono-path">Fotos | Vídeos | Todo</code>) extrae
+                  con <code className="font-mono-path">ffmpeg</code> 3 fotogramas clave
+                  (15%, 50%, 85%) y exige una duración compatible (±2,5 s / 5%). Puedes
+                  reproducir cada copia directamente en el inspector derecho.
                 </p>
               </div>
             </div>

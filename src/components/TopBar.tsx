@@ -3,23 +3,28 @@ import {
   Database,
   Eye,
   FileText,
+  Film,
   Fingerprint,
   FolderOpen,
   HelpCircle,
+  Image as ImageIcon,
   Layers,
+  Layers2,
   Moon,
   RefreshCw,
   Square,
   Sun,
 } from "lucide-react";
 import type { RuntimeMode } from "../api/backend";
-import type { ScanMode } from "../types";
+import type { MediaFilter, ScanMode } from "../types";
 
 interface TopBarProps {
   runtimeMode: RuntimeMode;
   rootDir: string | null;
   scanMode: ScanMode;
   onScanModeChange: (mode: ScanMode) => void;
+  mediaFilter: MediaFilter;
+  onMediaFilterChange: (filter: MediaFilter) => void;
   scanning: boolean;
   quarantineCount: number;
   darkMode: boolean;
@@ -31,6 +36,32 @@ interface TopBarProps {
   onCancelScan: () => void;
   onOpenQuarantineHistory: () => void;
 }
+
+const MEDIA_OPTIONS: Array<{
+  id: MediaFilter;
+  label: string;
+  hint: string;
+  icon: typeof ImageIcon;
+}> = [
+  {
+    id: "photos",
+    label: "Fotos",
+    hint: "Analizar solo fotografías",
+    icon: ImageIcon,
+  },
+  {
+    id: "videos",
+    label: "Vídeos",
+    hint: "Analizar solo vídeos (MP4, MOV, MKV, etc.)",
+    icon: Film,
+  },
+  {
+    id: "all",
+    label: "Todo",
+    hint: "Analizar fotos y vídeos en la misma pasada",
+    icon: Layers2,
+  },
+];
 
 const MODE_OPTIONS: Array<{
   id: ScanMode;
@@ -53,7 +84,7 @@ const MODE_OPTIONS: Array<{
   {
     id: "visual",
     label: "Visual",
-    hint: "Fotos visualmente idénticas aunque estén recomprimidas (dHash)",
+    hint: "Visualmente idénticos aunque estén recomprimidos (dHash + fotogramas clave)",
     icon: Eye,
   },
 ];
@@ -63,6 +94,8 @@ export function TopBar({
   rootDir,
   scanMode,
   onScanModeChange,
+  mediaFilter,
+  onMediaFilterChange,
   scanning,
   quarantineCount,
   darkMode,
@@ -75,7 +108,7 @@ export function TopBar({
   onOpenQuarantineHistory,
 }: TopBarProps) {
   return (
-    <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-stone-200/90 bg-white/95 px-4 backdrop-blur-md dark:border-zinc-800/90 dark:bg-[#141417]/95">
+    <header className="flex h-14 shrink-0 items-center justify-between gap-2.5 border-b border-stone-200/90 bg-white/95 px-4 backdrop-blur-md dark:border-zinc-800/90 dark:bg-[#141417]/95">
       {/* Brand */}
       <div className="flex items-center gap-2.5 shrink-0">
         <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-stone-900 text-amber-400 shadow-xs dark:bg-zinc-800 dark:ring-1 dark:ring-zinc-700/80">
@@ -98,26 +131,56 @@ export function TopBar({
             )}
           </div>
           <p className="text-[11px] text-stone-500 dark:text-zinc-400">
-            NAS Photo Deduplicator
+            NAS Photo &amp; Video Deduplicator
           </p>
         </div>
       </div>
 
-      {/* Folder Picker + Mode Switcher */}
-      <div className="flex min-w-0 flex-1 max-w-3xl items-center gap-2">
+      {/* Folder Picker + Media Filter + Mode Switcher */}
+      <div className="flex min-w-0 flex-1 max-w-4xl items-center gap-2">
         <button
           id="btn-pick-folder"
           type="button"
           onClick={onPickFolder}
           disabled={scanning}
-          className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg border border-stone-200 bg-stone-50/80 px-3 py-1.5 text-left transition hover:border-stone-300 hover:bg-stone-100/80 disabled:opacity-60 dark:border-zinc-800 dark:bg-[#1B1B1F] dark:hover:border-zinc-700 dark:hover:bg-zinc-800/80"
-          title={rootDir ?? "Seleccionar carpeta raíz de fotos"}
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-stone-200 bg-stone-50/80 px-2.5 py-1.5 text-left transition hover:border-stone-300 hover:bg-stone-100/80 disabled:opacity-60 dark:border-zinc-800 dark:bg-[#1B1B1F] dark:hover:border-zinc-700 dark:hover:bg-zinc-800/80"
+          title={rootDir ?? "Seleccionar carpeta raíz de fotos y vídeos"}
         >
           <FolderOpen className="h-4 w-4 shrink-0 text-amber-500" />
           <span className="truncate font-mono-path text-xs text-stone-700 dark:text-zinc-200">
             {rootDir ?? "Seleccionar carpeta del NAS o directorio local..."}
           </span>
         </button>
+
+        {/* Media Type Segmented Control (Fotos | Vídeos | Todo) */}
+        <div
+          className="hidden md:flex shrink-0 items-center rounded-lg border border-stone-200 bg-stone-100/90 p-0.5 dark:border-zinc-800 dark:bg-[#1B1B1F]"
+          role="group"
+          aria-label="Tipo de archivos"
+        >
+          {MEDIA_OPTIONS.map((opt) => {
+            const Icon = opt.icon;
+            const active = mediaFilter === opt.id;
+            return (
+              <button
+                key={opt.id}
+                id={`btn-media-${opt.id}`}
+                type="button"
+                disabled={scanning}
+                title={opt.hint}
+                onClick={() => onMediaFilterChange(opt.id)}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition disabled:opacity-50 ${
+                  active
+                    ? "bg-white text-stone-900 shadow-2xs dark:bg-zinc-800 dark:text-amber-400"
+                    : "text-stone-500 hover:text-stone-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                }`}
+              >
+                <Icon className="h-3 w-3" />
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
 
         {/* Scan Mode Segmented Control */}
         <div
@@ -136,7 +199,7 @@ export function TopBar({
                 disabled={scanning}
                 title={opt.hint}
                 onClick={() => onScanModeChange(opt.id)}
-                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition disabled:opacity-50 ${
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition disabled:opacity-50 ${
                   active
                     ? "bg-white text-stone-900 shadow-2xs dark:bg-zinc-800 dark:text-amber-400"
                     : "text-stone-500 hover:text-stone-900 dark:text-zinc-400 dark:hover:text-zinc-100"

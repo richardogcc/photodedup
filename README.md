@@ -1,14 +1,14 @@
 # PhotoDedup
 
-Detector visual de fotos duplicadas pensado para **Ugreen NAS** y bibliotecas multi-dispositivo (PC, móvil principal, móvil antiguo, Google Fotos, WhatsApp).
+Detector visual de **fotos y vídeos duplicados** pensado para **Ugreen NAS** y bibliotecas multi-dispositivo (PC, móvil principal, móvil antiguo, Google Fotos, WhatsApp).
 
-Funciona con el **mismo motor Rust y la misma interfaz oscura** tanto en **Docker directo en tu NAS** (máxima velocidad, sin pasar por SMB) como en **app de escritorio (Tauri v2)** para macOS, Windows y Linux.
+Funciona con el **mismo motor Rust y la misma interfaz oscura** tanto en **Docker directo en tu NAS** (máxima velocidad, `ffmpeg` integrado, reproductor de vídeo y caché SQLite persistente) como en **app de escritorio (Tauri v2)** para macOS, Windows y Linux.
 
 ---
 
 ## 1. Instalación rápida en Ugreen NAS (sin SSH y con actualización automática)
 
-No necesitas arrastrar carpetas ni compilar nada en el NAS: la imagen ya viene precompilada en `ghcr.io/richardogcc/photodedup:latest` (para `amd64` y `arm64`) y el servicio `photodedup-updater` (Watchtower) la actualiza automáticamente cada 6 horas sin borrar tu caché SQLite.
+No necesitas arrastrar carpetas ni compilar nada en el NAS: la imagen ya viene precompilada en `ghcr.io/richardogcc/photodedup:latest` (con `ffmpeg` incluido) y el servicio `photodedup-updater` (Watchtower) la actualiza automáticamente cada 6 horas sin borrar tu caché SQLite.
 
 1. Abre la app **Docker** en **UGOS Pro** → pestaña **Proyecto** → **Crear**.
 2. Pon nombre `photodedup`, elige cualquier carpeta vacía para el proyecto (ej. `/volume1/docker/photodedup`) y pega este `docker-compose.yml` (cambiando `/home/Richardo/Photos` por tu carpeta real de fotos si es distinta):
@@ -59,30 +59,34 @@ http://<IP-DE-TU-NAS>:8484
 
 ---
 
-## 2. Tutorial paso a paso: cómo limpiar tus duplicados sin miedo
+## 2. Tutorial paso a paso: cómo limpiar fotos y vídeos duplicados sin miedo
 
 *(También tienes esta guía integrada en todo momento pulsando el botón **Guía** arriba a la derecha de la aplicación).*
 
+### Selector de contenido: `Fotos | Vídeos | Todo`
+
+En la barra superior (y en la pantalla de bienvenida) puedes elegir analizar solo **Fotos**, solo **Vídeos** (`MP4`, `MOV`, `M4V`, `MKV`, `AVI`, `3GP`, `WEBM`, `MTS`...) o **Todo** a la vez. Nunca se mezclan Live Photos (`IMG_100.jpg` + `IMG_100.mov`) porque fotos y vídeos siempre se agrupan por separado.
+
 ### Estrategia recomendada en 3 pasadas
 
-Cuando mezclas fotos de varios orígenes (por ejemplo `GPhotos`, `MobileBackup`, `PC`, `WhatsApp`), lo más limpio y seguro es limpiar en este orden:
+Cuando mezclas archivos de varios orígenes (por ejemplo `GPhotos`, `MobileBackup`, `PC`, `WhatsApp`), lo más limpio y seguro es limpiar en este orden:
 
 #### Pasada 1 — Modo **Exacto** (BLAKE3 bit a bit)
 - Selecciona **`Exacto`** en la barra superior y pulsa **Escanear**.
-- Encuentra copias **100% idénticas bit a bit**. Cero riesgo de falsos positivos.
-- Si sale a 0 pero tienes fotos repetidas, el cuadro de diagnóstico te avisará si hay coincidencias por **mismo nombre base** con distinto peso (muy típico por cambios de EXIF o `HEIC` vs `JPG`).
+- Encuentra copias **100% idénticas bit a bit** (tanto fotos como vídeos pesados, en pocos segundos gracias al filtro de tamaño + hash parcial). Cero riesgo de falsos positivos.
+- Si sale a 0 pero tienes archivos repetidos, el cuadro de diagnóstico te avisará si hay coincidencias por **mismo nombre base** con distinto peso (muy típico por cambios de EXIF, `HEIC` vs `JPG`, o vídeos recomprimidos por Google Fotos).
 
 #### Pasada 2 — Modo **Nombre** (instantáneo)
 - Selecciona **`Nombre`** y pulsa **Escanear**.
-- Agrupa en segundos fotos que comparten nombre base ignorando la extensión y sufijos `(1)` o `_copia` (por ejemplo `20251207_233616.jpg` repetida en `GPhotos` y `MobileBackup`, o `IMG_4821.HEIC` frente a `IMG_4821.JPG`).
-- Ideal para limpiar bloques enormes entre `GPhotos ↔ MobileBackup` sin esperar a decodificar imágenes.
-- *(Ojo solo con nombres muy genéricos de cámaras antiguas como `IMG_0001.jpg`: échales un ojo en el inspector antes de moverlos).*
+- Agrupa en segundos archivos del mismo tipo que comparten nombre base ignorando la extensión y sufijos `(1)` o `_copia` (por ejemplo `VID_20250814.mp4` o `IMG_4821.HEIC` frente a `IMG_4821.JPG`).
+- Ideal para limpiar bloques enormes entre `GPhotos ↔ MobileBackup` sin esperar a decodificar archivos.
 
-#### Pasada 3 — Modo **Visual** (dHash ≥ 94%)
+#### Pasada 3 — Modo **Visual** (dHash + RGB + fotogramas clave)
 - Selecciona **`Visual`** y pulsa **Escanear**.
-- Usa miniaturas EXIF incrustadas (96 KB) + huella perceptual `dHash` con caché SQLite persistente.
-- Remata copias que además fueron renombradas o recomprimidas (WhatsApp, Telegram, capturas reenviadas).
-- El primer escaneo visual tarda unos minutos en llenar la caché SQLite; **todos los reescaneos posteriores tardan solo unos segundos** (y si cancelas a medias, se guarda todo lo ya analizado).
+- En **fotos**: usa miniaturas EXIF incrustadas (96 KB) + `dHash` + verificación de color RGB 16×16.
+- En **vídeos**: usa `ffmpeg`/`ffprobe` (ya incluido en la imagen Docker) para extraer **3 fotogramas clave** (al 15%, 50% y 85% del vídeo) + verificación de color RGB y **duración compatible** (±2,5 s / 5%).
+- El primer escaneo visual llena la caché SQLite; **todos los reescaneos posteriores tardan solo unos segundos** (y si cancelas a medias, se guarda todo lo ya analizado).
+- Al hacer clic en cualquier vídeo en el inspector derecho, puedes **reproducirlo directamente con streaming HTTP `Range`** sin cargarlo en RAM.
 
 ---
 
