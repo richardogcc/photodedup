@@ -28,6 +28,7 @@ import { EmptyWelcome } from "./components/EmptyWelcome";
 import { FolderPrioritySidebar } from "./components/FolderPrioritySidebar";
 import { GroupInspector } from "./components/GroupInspector";
 import { GroupList } from "./components/GroupList";
+import { GuideModal } from "./components/GuideModal";
 import {
   ConfirmQuarantineModal,
   QuarantineHistoryModal,
@@ -87,6 +88,7 @@ export default function App() {
 
   const [runtimeInfo, setRuntimeInfo] = useState<RuntimeInfo>(() => getRuntimeInfo());
   const [folderModalOpen, setFolderModalOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
 
   const [rootDir, setRootDir] = useState<string | null>(null);
   const [scanMode, setScanMode] = useState<ScanMode>("exact");
@@ -528,6 +530,7 @@ export default function App() {
         darkMode={darkMode}
         onToggleDarkMode={() => setDarkMode((d) => !d)}
         onClearCache={handleClearCache}
+        onOpenGuide={() => setGuideOpen(true)}
         onPickFolder={handlePickFolder}
         onRescan={() => rootDir && runScan(rootDir, scanMode)}
         onCancelScan={handleCancelScan}
@@ -933,6 +936,8 @@ export default function App() {
         }}
         onClose={() => setFolderModalOpen(false)}
       />
+
+      <GuideModal open={guideOpen} onClose={() => setGuideOpen(false)} />
     </div>
   );
 }

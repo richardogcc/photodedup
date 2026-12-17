@@ -1,0 +1,17 @@
+services:
+  photodedup:
+    build: .
+    container_name: photodedup
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8484}:8484"
+    environment:
+      - TZ=Europe/Madrid
+      - PHOTOS_ROOT=/photos
+      - CACHE_DIR=/data
+    volumes:
+      - "${PHOTOS_PATH:-/home/Richardo/Photos}:/photos"
+      - photodedup_cache:/data
+
+volumes:
+  photodedup_cache:

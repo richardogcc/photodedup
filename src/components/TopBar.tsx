@@ -5,6 +5,7 @@ import {
   FileText,
   Fingerprint,
   FolderOpen,
+  HelpCircle,
   Layers,
   Moon,
   RefreshCw,
@@ -24,6 +25,7 @@ interface TopBarProps {
   darkMode: boolean;
   onToggleDarkMode: () => void;
   onClearCache: () => void;
+  onOpenGuide: () => void;
   onPickFolder: () => void;
   onRescan: () => void;
   onCancelScan: () => void;
@@ -66,6 +68,7 @@ export function TopBar({
   darkMode,
   onToggleDarkMode,
   onClearCache,
+  onOpenGuide,
   onPickFolder,
   onRescan,
   onCancelScan,
@@ -171,8 +174,19 @@ export function TopBar({
         )}
       </div>
 
-      {/* Right Controls: Clear Cache + Theme Toggle + Quarantine */}
+      {/* Right Controls: Guide + Clear Cache + Theme Toggle + Quarantine */}
       <div className="flex items-center gap-2 shrink-0">
+        <button
+          id="btn-open-guide"
+          type="button"
+          onClick={onOpenGuide}
+          title="Guía rápida de uso"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-medium text-stone-600 transition hover:border-stone-300 hover:bg-stone-50 hover:text-stone-900 dark:border-zinc-800 dark:bg-[#1B1B1F] dark:text-zinc-300 dark:hover:border-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-amber-400"
+        >
+          <HelpCircle className="h-3.5 w-3.5" />
+          <span className="hidden md:inline">Guía</span>
+        </button>
+
         <button
           id="btn-clear-cache"
           type="button"
