@@ -1,0 +1,38 @@
+[package]
+name = "photodedup"
+version = "0.1.0"
+description = "Detector visual de fotos duplicadas exactas para NAS con selección masiva por carpeta origen"
+authors = ["PhotoDedup"]
+edition = "2021"
+
+[lib]
+name = "photodedup_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+walkdir = "2"
+blake3 = "1"
+rayon = "1"
+imagesize = "0.13"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff"] }
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
