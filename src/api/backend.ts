@@ -510,22 +510,52 @@ export async function deleteQuarantineBatch(batchDir: string): Promise<void> {
   demoBatches = demoBatches.filter((b) => b.quarantineDir !== batchDir);
 }
 
-export async function revealInFolder(path: string): Promise<boolean> {
-  if (detectedRuntime.mode === "tauri") {
-    const { invoke } = await import("@tauri-apps/api/core");
-    await invoke("reveal_in_folder", { path });
-    return false;
-  }
-  // In Docker / Web mode, copy the path cleanly to clipboard
-  if (typeof navigator !== "undefined" && navigator.clipboard) {
+async function copyTextReliable(text: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
     try {
-      await navigator.clipboard.writeText(path);
+      await navigator.clipboard.writeText(text);
       return true;
+    } catch {
+      // Fall through to execCommand fallback (needed on non-HTTPS LAN origins)
+    }
+  }
+  if (typeof document !== "undefined") {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return ok;
     } catch {
       return false;
     }
   }
   return false;
+}
+
+export async function revealInFolder(
+  path: string,
+  kind: "file" | "dir" = "file"
+): Promise<"opened" | "copied" | "none"> {
+  if (detectedRuntime.mode === "tauri") {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("reveal_in_folder", { path });
+    return "opened";
+  }
+
+  if (detectedRuntime.mode === "server" && kind === "file") {
+    const url = `/api/file?path=${encodeURIComponent(path)}`;
+    window.open(url, "_blank", "noopener,noreferrer");
+    return "opened";
+  }
+
+  const copied = await copyTextReliable(path);
+  return copied ? "copied" : "none";
 }
 
 export async function clearScanCache(): Promise<number> {

@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::extract::{Query, State};
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use photodedup_core::cache::ScanCache;
@@ -320,6 +321,63 @@ async fn thumbnail_handler(
     Ok(Json(ThumbResponse { data_url }))
 }
 
+#[derive(Deserialize)]
+struct FileQuery {
+    path: String,
+}
+
+fn guess_image_mime(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("jpg" | "jpeg" | "jpe" | "jfif") => "image/jpeg",
+        Some("png") => "image/png",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("bmp") => "image/bmp",
+        Some("avif") => "image/avif",
+        Some("tif" | "tiff") => "image/tiff",
+        Some("heic") => "image/heic",
+        Some("heif") => "image/heif",
+        _ => "application/octet-stream",
+    }
+}
+
+async fn serve_file_handler(
+    State(state): State<AppState>,
+    Query(query): Query<FileQuery>,
+) -> Result<Response, (StatusCode, Json<ErrorBody>)> {
+    let target = resolve_confined_path(&state.photos_root, &query.path)?;
+    if !target.is_file() {
+        return Err(api_err(StatusCode::BAD_REQUEST, "La ruta no es un archivo válido."));
+    }
+
+    let mime = guess_image_mime(&target);
+    let file_name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().replace('"', ""))
+        .unwrap_or_else(|| "photo".to_string());
+
+    let bytes = tokio::task::spawn_blocking(move || fs::read(&target))
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("Error interno: {}", e)))?
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("Error leyendo archivo: {}", e)))?;
+
+    let disposition = format!("inline; filename=\"{}\"", file_name);
+    Ok((
+        [
+            (header::CONTENT_TYPE, mime.to_string()),
+            (header::CONTENT_DISPOSITION, disposition),
+            (header::CACHE_CONTROL, "private, max-age=3600".to_string()),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
 async fn quarantine_handler(
     State(state): State<AppState>,
     Json(req): Json<QuarantineReq>,
@@ -412,6 +470,7 @@ async fn main() {
         .route("/scan/status", get(scan_status_handler))
         .route("/scan/cancel", post(cancel_scan_handler))
         .route("/thumbnail", get(thumbnail_handler))
+        .route("/file", get(serve_file_handler))
         .route("/quarantine", post(quarantine_handler))
         .route("/quarantine/batches", get(list_batches_handler))
         .route("/quarantine/restore", post(restore_batch_handler))

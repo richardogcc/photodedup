@@ -199,9 +199,9 @@ export default function App() {
     }
   };
 
-  const handleRevealPath = async (path: string) => {
-    const copied = await revealInFolder(path);
-    if (copied) {
+  const handleRevealPath = async (path: string, kind: "file" | "dir" = "file") => {
+    const result = await revealInFolder(path, kind);
+    if (result === "copied") {
       showToast("success", `Ruta copiada: ${path}`);
     }
   };
@@ -957,7 +957,7 @@ export default function App() {
         busyBatchId={busyBatchId}
         onRestore={handleRestoreBatch}
         onDeletePermanent={handleDeleteBatch}
-        onReveal={handleRevealPath}
+        onReveal={(p) => handleRevealPath(p, "dir")}
         onClose={() => setHistoryOpen(false)}
       />
 
