@@ -34,7 +34,7 @@ fn compute_dhash_from_image(img: &DynamicImage) -> u64 {
     hash
 }
 
-fn apply_exif_orientation(img: DynamicImage, orientation: u16) -> DynamicImage {
+pub(crate) fn apply_exif_orientation(img: DynamicImage, orientation: u16) -> DynamicImage {
     match orientation {
         2 => img.fliph(),
         3 => img.rotate180(),
@@ -45,6 +45,18 @@ fn apply_exif_orientation(img: DynamicImage, orientation: u16) -> DynamicImage {
         8 => img.rotate270(),
         _ => img,
     }
+}
+
+pub(crate) fn read_jpeg_orientation(path: &Path) -> u16 {
+    let Ok(mut file) = File::open(path) else {
+        return 1;
+    };
+    let mut buf = vec![0u8; 64 * 1024];
+    let Ok(n) = file.read(&mut buf) else {
+        return 1;
+    };
+    buf.truncate(n);
+    extract_jpeg_exif_info(&buf).0
 }
 
 fn read_u16(buf: &[u8], offset: usize, little_endian: bool) -> Option<u16> {

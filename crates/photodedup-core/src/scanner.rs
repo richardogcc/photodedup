@@ -22,7 +22,7 @@ const WALK_THREADS: usize = 8;
 const NAS_IO_THREADS: usize = 8;
 const CACHE_FLUSH_BATCH_SIZE: usize = 150;
 const MAX_SAMPLE_ERRORS: usize = 10;
-const VISUAL_MAX_HAMMING: u32 = 6;
+const VISUAL_MAX_HAMMING: u32 = 4;
 
 const PHOTO_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "jpe", "jfif", "png", "webp", "heic", "heif", "gif", "bmp", "tif", "tiff",
@@ -298,30 +298,22 @@ fn finalize_group(
     }
 }
 
-struct UnionFind {
-    parent: Vec<usize>,
-}
-
-impl UnionFind {
-    fn new(n: usize) -> Self {
-        Self {
-            parent: (0..n).collect(),
-        }
+fn dims_compatible(
+    a: (Option<u32>, Option<u32>),
+    b: (Option<u32>, Option<u32>),
+) -> bool {
+    let (Some(aw), Some(ah), Some(bw), Some(bh)) = (a.0, a.1, b.0, b.1) else {
+        return true;
+    };
+    if aw == 0 || ah == 0 || bw == 0 || bh == 0 {
+        return true;
     }
-    fn find(&mut self, mut x: usize) -> usize {
-        while self.parent[x] != x {
-            self.parent[x] = self.parent[self.parent[x]];
-            x = self.parent[x];
-        }
-        x
-    }
-    fn union(&mut self, a: usize, b: usize) {
-        let ra = self.find(a);
-        let rb = self.find(b);
-        if ra != rb {
-            self.parent[rb] = ra;
-        }
-    }
+    let ra = (aw as f64) / (ah as f64);
+    let rb = (bw as f64) / (bh as f64);
+    // Account for raw EXIF dimensions (stored unrotated on some cameras)
+    let diff_same = (ra - rb).abs() / ra.max(rb);
+    let diff_swap = (ra - (1.0 / rb)).abs() / ra.max(1.0 / rb);
+    diff_same <= 0.16 || diff_swap <= 0.16
 }
 
 /// Thread-safe batch writer that periodically flushes computed hashes into SQLite so progress
@@ -723,12 +715,21 @@ where
             }
         }
 
+        // Filter out degenerate low-entropy hashes (e.g. nearly solid dark/white frames)
+        // that otherwise collide across unrelated photos.
         let decoded: Vec<(usize, u64)> = visual_hashes
             .into_iter()
-            .filter_map(|(i, h, _, _)| h.map(|v| (i, v)))
+            .filter_map(|(i, h, _, _)| {
+                let hash = h?;
+                let ones = hash.count_ones();
+                if !(4..=60).contains(&ones) {
+                    return None;
+                }
+                Some((i, hash))
+            })
             .collect();
 
-        // 8-band 8-bit LSH index catches any pair with Hamming distance <= 6 cleanly
+        // 8-band 8-bit LSH index guarantees finding every pair with Hamming distance <= 4
         let mut bands: [HashMap<u8, Vec<usize>>; 8] = Default::default();
         for (pos, &(_file_idx, hash)) in decoded.iter().enumerate() {
             for b in 0..8 {
@@ -737,42 +738,59 @@ where
             }
         }
 
-        let mut uf = UnionFind::new(decoded.len());
-        let mut best_dist: HashMap<usize, u32> = HashMap::new();
+        // Non-chaining seed-based clustering: every member in a group must match the group's
+        // anchor directly within VISUAL_MAX_HAMMING AND have compatible aspect ratio.
+        // This eliminates Union-Find "snowball" mega-clusters across burst or similar scenes.
+        let mut assigned = vec![false; decoded.len()];
+        let mut clusters: Vec<(u64, u32, Vec<usize>)> = Vec::new();
 
-        for (pos, &(_file_idx, hash)) in decoded.iter().enumerate() {
+        for pos in 0..decoded.len() {
+            if assigned[pos] {
+                continue;
+            }
+            let (seed_file_idx, seed_hash) = decoded[pos];
+            let seed_dims = (all_files[seed_file_idx].width, all_files[seed_file_idx].height);
+
             let mut checked = HashSet::new();
+            let mut members = vec![pos];
+            let mut max_dist_in_group: u32 = 0;
+
             for b in 0..8 {
-                let key = ((hash >> (b * 8)) & 0xFF) as u8;
+                let key = ((seed_hash >> (b * 8)) & 0xFF) as u8;
                 if let Some(bucket) = bands[b].get(&key) {
                     if bucket.len() > 250 {
                         continue;
                     }
                     for &other_pos in bucket {
-                        if other_pos <= pos || !checked.insert(other_pos) {
+                        if other_pos <= pos || assigned[other_pos] || !checked.insert(other_pos) {
                             continue;
                         }
-                        let dist = (hash ^ decoded[other_pos].1).count_ones();
-                        if dist <= VISUAL_MAX_HAMMING {
-                            uf.union(pos, other_pos);
-                            best_dist
-                                .entry(pos)
-                                .and_modify(|d| *d = (*d).min(dist))
-                                .or_insert(dist);
-                            best_dist
-                                .entry(other_pos)
-                                .and_modify(|d| *d = (*d).min(dist))
-                                .or_insert(dist);
+                        let (other_file_idx, other_hash) = decoded[other_pos];
+                        let dist = (seed_hash ^ other_hash).count_ones();
+                        if dist > VISUAL_MAX_HAMMING {
+                            continue;
+                        }
+                        let other_dims = (
+                            all_files[other_file_idx].width,
+                            all_files[other_file_idx].height,
+                        );
+                        if !dims_compatible(seed_dims, other_dims) {
+                            continue;
+                        }
+                        members.push(other_pos);
+                        if dist > max_dist_in_group {
+                            max_dist_in_group = dist;
                         }
                     }
                 }
             }
-        }
 
-        let mut clusters: HashMap<usize, Vec<usize>> = HashMap::new();
-        for pos in 0..decoded.len() {
-            let root_id = uf.find(pos);
-            clusters.entry(root_id).or_default().push(pos);
+            if members.len() >= 2 {
+                for &m in &members {
+                    assigned[m] = true;
+                }
+                clusters.push((seed_hash, max_dist_in_group, members));
+            }
         }
 
         on_progress(ScanProgress {
@@ -784,18 +802,9 @@ where
         });
 
         let mut duplicate_groups: Vec<DuplicateGroup> = Vec::new();
-        for (_root_id, members) in clusters {
-            if members.len() < 2 {
-                continue;
-            }
-            let max_dist = members
-                .iter()
-                .filter_map(|p| best_dist.get(p).copied())
-                .max()
-                .unwrap_or(0);
+        for (seed_hash, max_dist, members) in clusters {
             let similarity = ((64u32.saturating_sub(max_dist)) * 100 / 64) as u8;
-            let base_hash = decoded[members[0]].1;
-            let key_hash = blake3::hash(format!("vis:{:016x}:{}", base_hash, members[0]).as_bytes())
+            let key_hash = blake3::hash(format!("vis:{:016x}:{}", seed_hash, members[0]).as_bytes())
                 .to_hex()
                 .to_string();
             let candidates: Vec<FileCandidate> = members

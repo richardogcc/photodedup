@@ -237,29 +237,67 @@ export function GroupList({
                     <span className="uppercase">{firstFile.extension}</span>
                   </div>
 
-                  {/* Copies per parent/top folder */}
+                  {/* Compact aggregated pills per top folder */}
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                    {group.files.map((file) => {
-                      const isMarked = markedIds.has(file.id);
-                      return (
-                        <span
-                          key={file.id}
-                          className={`inline-flex max-w-48 items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium transition ${
-                            isMarked
-                              ? "border-rose-200 bg-rose-50/90 text-rose-700 line-through decoration-rose-400 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
-                              : folderBadgeClass(file.topFolder)
-                          }`}
-                          title={file.relativePath}
-                        >
-                          {isMarked ? (
-                            <Trash2 className="h-2.5 w-2.5 shrink-0" />
-                          ) : (
-                            <CheckCircle2 className="h-2.5 w-2.5 shrink-0 text-emerald-500" />
-                          )}
-                          <span className="truncate">{file.topFolder}</span>
-                        </span>
+                    {(() => {
+                      const folderCounts = new Map<
+                        string,
+                        { kept: number; marked: number }
+                      >();
+                      for (const file of group.files) {
+                        const entry = folderCounts.get(file.topFolder) ?? {
+                          kept: 0,
+                          marked: 0,
+                        };
+                        if (markedIds.has(file.id)) {
+                          entry.marked += 1;
+                        } else {
+                          entry.kept += 1;
+                        }
+                        folderCounts.set(file.topFolder, entry);
+                      }
+
+                      return Array.from(folderCounts.entries()).flatMap(
+                        ([folder, counts]) => {
+                          const pills = [];
+                          if (counts.kept > 0) {
+                            pills.push(
+                              <span
+                                key={`${folder}-kept`}
+                                className={`inline-flex max-w-48 items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium ${folderBadgeClass(folder)}`}
+                                title={`${counts.kept} copia(s) conservadas en ${folder}`}
+                              >
+                                <CheckCircle2 className="h-2.5 w-2.5 shrink-0 text-emerald-500" />
+                                <span className="truncate">{folder}</span>
+                                {counts.kept > 1 && (
+                                  <span className="ml-0.5 rounded bg-black/10 px-1 text-[10px] font-semibold tabular-nums dark:bg-white/10">
+                                    ×{counts.kept}
+                                  </span>
+                                )}
+                              </span>
+                            );
+                          }
+                          if (counts.marked > 0) {
+                            pills.push(
+                              <span
+                                key={`${folder}-marked`}
+                                className="inline-flex max-w-48 items-center gap-1 rounded-md border border-rose-200 bg-rose-50/90 px-1.5 py-0.5 text-[11px] font-medium text-rose-700 line-through decoration-rose-400 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
+                                title={`${counts.marked} copia(s) a cuarentena en ${folder}`}
+                              >
+                                <Trash2 className="h-2.5 w-2.5 shrink-0" />
+                                <span className="truncate">{folder}</span>
+                                {counts.marked > 1 && (
+                                  <span className="ml-0.5 rounded bg-rose-500/20 px-1 text-[10px] font-semibold no-underline tabular-nums">
+                                    ×{counts.marked}
+                                  </span>
+                                )}
+                              </span>
+                            );
+                          }
+                          return pills;
+                        }
                       );
-                    })}
+                    })()}
                   </div>
                 </div>
 
