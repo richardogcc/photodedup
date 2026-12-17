@@ -21,15 +21,15 @@ Aplicación de escritorio multiplataforma (macOS, Windows y Linux) construida co
 
 ## Requisitos previos
 
-- **Node.js 20+**
+- **Node.js 20+** y **pnpm**
 - **Rust (rustup)**
 - En macOS: Xcode Command Line Tools (`xcode-select --install`)
 
 ## Desarrollo local
 
 ```bash
-npm install
-npm run tauri dev
+pnpm install
+pnpm tauri dev
 ```
 
 ## Compilar instaladores
@@ -38,13 +38,13 @@ npm run tauri dev
 
 ```bash
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
-npm run tauri build -- --target universal-apple-darwin
+pnpm tauri build -- --target universal-apple-darwin
 ```
 
 ### Plataforma actual (macOS / Windows / Linux)
 
 ```bash
-npm run tauri build
+pnpm tauri build
 ```
 
 ## Tests del motor Rust
