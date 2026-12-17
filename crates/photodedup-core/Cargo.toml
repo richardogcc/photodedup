@@ -2,7 +2,7 @@
 name = "photodedup-core"
 version = "0.1.0"
 edition = "2021"
-description = "Shared Rust deduplication, EXIF thumbnail dHash, SQLite cache, and quarantine engine for PhotoDedup"
+description = "Shared Rust photo & video deduplication, EXIF/ffmpeg keyframe visual hashing, SQLite cache, and quarantine engine for PhotoDedup"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

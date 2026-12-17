@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "PhotoDedup — Duplicados exactos de fotos",
+        "title": "PhotoDedup — Fotos y vídeos duplicados para NAS",
         "width": 1340,
         "height": 860,
         "minWidth": 1024,

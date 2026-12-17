@@ -1,7 +1,7 @@
 [package]
 name = "photodedup"
 version = "0.1.0"
-description = "Detector visual de fotos duplicadas para NAS con selección masiva por carpeta origen"
+description = "Detector visual de fotos y vídeos duplicados para NAS con selección masiva por carpeta origen"
 authors = ["PhotoDedup"]
 edition = "2021"
 
