@@ -63,7 +63,7 @@ export interface ScanResult {
 }
 
 export interface ScanProgress {
-  phase: "walking" | "partial_hash" | "full_hash" | "visual_hash" | "finalizing";
+  phase: "walking" | "partial_hash" | "full_hash" | "visual_hash" | "visual_verify" | "finalizing";
   filesFound: number;
   processed: number;
   total: number;
@@ -107,7 +107,7 @@ export interface RestoreResult {
 
 export type FolderScope = "top" | "parent";
 export type GroupSort = "reclaimable" | "copies" | "name";
-export type GroupFilter = "all" | "selected" | "undecided";
+export type GroupFilter = "all" | "exact_only" | "selected" | "undecided";
 
 export interface FolderPair {
   id: string;

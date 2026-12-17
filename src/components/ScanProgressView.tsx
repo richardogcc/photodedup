@@ -29,7 +29,12 @@ const PHASE_LABELS: Record<
   visual_hash: {
     step: "Fase 2",
     title: "Calculando huella visual perceptual (dHash)",
-    desc: "Analizando similitud visual para detectar fotos recomprimidas o redimensionadas...",
+    desc: "Analizando miniaturas EXIF y caché SQLite para localizar candidatos visuales...",
+  },
+  visual_verify: {
+    step: "Fase 3",
+    title: "Verificando píxeles y color RGB real",
+    desc: "Descartando ráfagas y falsos positivos comprobando color y estructura real...",
   },
   finalizing: {
     step: "Finalizando",

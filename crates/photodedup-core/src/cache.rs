@@ -16,6 +16,8 @@ pub struct CachedFileRecord {
     pub dhash: Option<u64>,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    /// Optional 16x16 RGB signature (768 bytes) for strict visual verification
+    pub rgb_sig: Option<Vec<u8>>,
 }
 
 pub struct ScanCache {
@@ -44,10 +46,14 @@ impl ScanCache {
                 dhash INTEGER,
                 width INTEGER,
                 height INTEGER,
+                rgb_sig BLOB,
                 updated_at INTEGER NOT NULL
              );",
         )
         .map_err(|e| format!("Error inicializando esquema de caché: {}", e))?;
+
+        // Non-destructive migration for existing caches created before rgb_sig existed
+        let _ = conn.execute("ALTER TABLE file_cache ADD COLUMN rgb_sig BLOB", []);
 
         Ok(Self { conn })
     }
@@ -63,7 +69,7 @@ impl ScanCache {
         let pattern = format!("{}%", escaped);
 
         let Ok(mut stmt) = self.conn.prepare(
-            "SELECT path, size, modified_ms, partial_hash, full_hash, dhash, width, height
+            "SELECT path, size, modified_ms, partial_hash, full_hash, dhash, width, height, rgb_sig
              FROM file_cache
              WHERE path LIKE ?1 ESCAPE '\\'",
         ) else {
@@ -74,6 +80,7 @@ impl ScanCache {
             let dhash_i64: Option<i64> = row.get(5)?;
             let width_i64: Option<i64> = row.get(6)?;
             let height_i64: Option<i64> = row.get(7)?;
+            let rgb_sig: Option<Vec<u8>> = row.get(8)?;
             Ok(CachedFileRecord {
                 path: row.get(0)?,
                 size: row.get::<_, i64>(1)? as u64,
@@ -83,6 +90,7 @@ impl ScanCache {
                 dhash: dhash_i64.map(|v| v as u64),
                 width: width_i64.map(|v| v as u32),
                 height: height_i64.map(|v| v as u32),
+                rgb_sig,
             })
         }) else {
             return map;
@@ -95,8 +103,7 @@ impl ScanCache {
     }
 
     /// Upserts a batch of computed records inside a single SQLite transaction.
-    /// Preserves previously computed columns (e.g. keeps `full_hash` when updating `dhash`)
-    /// whenever `(size, modified_ms)` still match.
+    /// Preserves previously computed columns whenever `(size, modified_ms)` still match.
     pub fn upsert_batch(&mut self, records: &[CachedFileRecord]) -> Result<(), String> {
         if records.is_empty() {
             return Ok(());
@@ -116,8 +123,8 @@ impl ScanCache {
             let mut stmt = tx
                 .prepare_cached(
                     "INSERT INTO file_cache (
-                        path, size, modified_ms, partial_hash, full_hash, dhash, width, height, updated_at
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                        path, size, modified_ms, partial_hash, full_hash, dhash, width, height, rgb_sig, updated_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                     ON CONFLICT(path) DO UPDATE SET
                         size = excluded.size,
                         modified_ms = excluded.modified_ms,
@@ -146,6 +153,11 @@ impl ScanCache {
                             THEN COALESCE(excluded.height, file_cache.height)
                             ELSE excluded.height
                         END,
+                        rgb_sig = CASE
+                            WHEN file_cache.size = excluded.size AND file_cache.modified_ms = excluded.modified_ms
+                            THEN COALESCE(excluded.rgb_sig, file_cache.rgb_sig)
+                            ELSE excluded.rgb_sig
+                        END,
                         updated_at = excluded.updated_at",
                 )
                 .map_err(|e| format!("Error preparando upsert caché: {}", e))?;
@@ -160,6 +172,7 @@ impl ScanCache {
                     rec.dhash.map(|v| v as i64),
                     rec.width.map(|v| v as i64),
                     rec.height.map(|v| v as i64),
+                    rec.rgb_sig.as_deref(),
                     now,
                 ]);
             }
@@ -198,7 +211,6 @@ mod tests {
         let root = Path::new("/Volumes/NAS/Photos");
         let path = "/Volumes/NAS/Photos/PC/foto1.jpg".to_string();
 
-        // First write: full_hash
         cache
             .upsert_batch(&[CachedFileRecord {
                 path: path.clone(),
@@ -209,10 +221,10 @@ mod tests {
                 dhash: None,
                 width: Some(4000),
                 height: Some(3000),
+                rgb_sig: None,
             }])
             .unwrap();
 
-        // Second write with same size/mtime: adds dhash without wiping full_hash
         cache
             .upsert_batch(&[CachedFileRecord {
                 path: path.clone(),
@@ -223,6 +235,7 @@ mod tests {
                 dhash: Some(0xCAFE_BABE_1234_5678u64),
                 width: None,
                 height: None,
+                rgb_sig: Some(vec![10, 20, 30]),
             }])
             .unwrap();
 
@@ -231,8 +244,8 @@ mod tests {
         assert_eq!(rec.full_hash.as_deref(), Some("f1"));
         assert_eq!(rec.dhash, Some(0xCAFE_BABE_1234_5678u64));
         assert_eq!(rec.width, Some(4000));
+        assert_eq!(rec.rgb_sig.as_deref(), Some(&[10u8, 20, 30][..]));
 
-        // Third write with changed size: invalidates old hashes
         cache
             .upsert_batch(&[CachedFileRecord {
                 path: path.clone(),
@@ -243,12 +256,14 @@ mod tests {
                 dhash: Some(42),
                 width: None,
                 height: None,
+                rgb_sig: None,
             }])
             .unwrap();
 
         let reloaded = cache.load_for_root(root);
         let rec2 = reloaded.get(&path).unwrap();
         assert_eq!(rec2.full_hash, None);
+        assert_eq!(rec2.rgb_sig, None);
         assert_eq!(rec2.dhash, Some(42));
     }
 }

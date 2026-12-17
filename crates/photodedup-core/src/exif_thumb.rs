@@ -9,9 +9,13 @@ use image::{DynamicImage, ImageFormat};
 /// in 1-2 SMB read requests instead of transferring 4-10 MB per photo.
 const EXIF_HEADER_READ_BYTES: usize = 96 * 1024;
 
-#[derive(Debug, Clone, Copy)]
+pub const RGB_SIG_DIM: u32 = 16;
+pub const RGB_SIG_LEN: usize = (RGB_SIG_DIM * RGB_SIG_DIM * 3) as usize;
+
+#[derive(Debug, Clone)]
 pub struct VisualHashOutcome {
     pub dhash: u64,
+    pub rgb_sig: Vec<u8>,
     pub used_exif_thumb: bool,
     pub width: Option<u32>,
     pub height: Option<u32>,
@@ -32,6 +36,26 @@ fn compute_dhash_from_image(img: &DynamicImage) -> u64 {
         }
     }
     hash
+}
+
+fn compute_rgb_sig_from_image(img: &DynamicImage) -> Vec<u8> {
+    img.resize_exact(RGB_SIG_DIM, RGB_SIG_DIM, FilterType::Triangle)
+        .to_rgb8()
+        .into_raw()
+}
+
+/// Computes Mean Absolute Error (0.0 .. 255.0) across all 16×16×3 RGB channels.
+/// Identical / recompressed photos score ~0–9; burst shots or different scenes score >14.
+pub fn rgb_signature_mae(a: &[u8], b: &[u8]) -> f32 {
+    if a.len() != RGB_SIG_LEN || b.len() != RGB_SIG_LEN {
+        return 255.0;
+    }
+    let total: u32 = a
+        .iter()
+        .zip(b.iter())
+        .map(|(&x, &y)| x.abs_diff(y) as u32)
+        .sum();
+    (total as f32) / (RGB_SIG_LEN as f32)
 }
 
 pub(crate) fn apply_exif_orientation(img: DynamicImage, orientation: u16) -> DynamicImage {
@@ -248,8 +272,10 @@ pub fn compute_visual_dhash_fast(path: &Path) -> Result<Option<VisualHashOutcome
             if tw >= 32 && th >= 32 && ratio_ok {
                 let oriented = apply_exif_orientation(thumb_img, orientation);
                 let dhash = compute_dhash_from_image(&oriented);
+                let rgb_sig = compute_rgb_sig_from_image(&oriented);
                 return Ok(Some(VisualHashOutcome {
                     dhash,
+                    rgb_sig,
                     used_exif_thumb: true,
                     width: full_w,
                     height: full_h,
@@ -276,9 +302,11 @@ pub fn compute_visual_dhash_fast(path: &Path) -> Result<Option<VisualHashOutcome
     let h = full_h.or(Some(img.height()));
     let oriented = apply_exif_orientation(img, orientation);
     let dhash = compute_dhash_from_image(&oriented);
+    let rgb_sig = compute_rgb_sig_from_image(&oriented);
 
     Ok(Some(VisualHashOutcome {
         dhash,
+        rgb_sig,
         used_exif_thumb: false,
         width: w,
         height: h,

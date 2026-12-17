@@ -24,6 +24,7 @@ import {
   startScan,
   type RuntimeInfo,
 } from "./api/backend";
+import { CompareGridModal } from "./components/CompareGridModal";
 import { EmptyWelcome } from "./components/EmptyWelcome";
 import { FolderPrioritySidebar } from "./components/FolderPrioritySidebar";
 import { GroupInspector } from "./components/GroupInspector";
@@ -89,6 +90,8 @@ export default function App() {
   const [runtimeInfo, setRuntimeInfo] = useState<RuntimeInfo>(() => getRuntimeInfo());
   const [folderModalOpen, setFolderModalOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [compareGridOpen, setCompareGridOpen] = useState(false);
+  const [ignoredGroupHashes, setIgnoredGroupHashes] = useState<Set<string>>(new Set());
 
   const [rootDir, setRootDir] = useState<string | null>(null);
   const [scanMode, setScanMode] = useState<ScanMode>("exact");
@@ -159,6 +162,7 @@ export default function App() {
       setScanning(true);
       setProgress(null);
       setMarkedIds(new Set());
+      setIgnoredGroupHashes(new Set());
       setActiveFolderFilter(null);
       setActivePairFilter(null);
       setSearchQuery("");
@@ -230,21 +234,26 @@ export default function App() {
     return ordered;
   }, [scanResult, folderScope, topPriorityOrder, parentPriorityOrder]);
 
+  const activeGroups = useMemo(() => {
+    const groups = scanResult?.duplicateGroups ?? [];
+    if (ignoredGroupHashes.size === 0) return groups;
+    return groups.filter((g) => !ignoredGroupHashes.has(g.hash));
+  }, [scanResult, ignoredGroupHashes]);
+
   const folderPairs = useMemo(
-    () => computeFolderPairs(scanResult?.duplicateGroups ?? []),
-    [scanResult]
+    () => computeFolderPairs(activeGroups),
+    [activeGroups]
   );
 
   const selectionStats = useMemo(
-    () => computeSelectionStats(scanResult?.duplicateGroups ?? [], markedIds),
-    [scanResult, markedIds]
+    () => computeSelectionStats(activeGroups, markedIds),
+    [activeGroups, markedIds]
   );
 
   const filteredGroups = useMemo(() => {
-    const groups = scanResult?.duplicateGroups ?? [];
     const q = searchQuery.trim().toLowerCase();
 
-    const filtered = groups.filter((group) => {
+    const filtered = activeGroups.filter((group) => {
       if (activeFolderFilter) {
         const matchesFolder = group.files.some((f) =>
           folderScope === "top"
@@ -271,7 +280,11 @@ export default function App() {
         }
       }
 
-      if (filterBy === "selected") {
+      if (filterBy === "exact_only") {
+        const isHighConfidence =
+          group.matchKind === "exact" || (group.similarityPct ?? 0) >= 98;
+        if (!isHighConfidence) return false;
+      } else if (filterBy === "selected") {
         if (!group.files.some((f) => markedIds.has(f.id))) return false;
       } else if (filterBy === "undecided") {
         if (group.files.some((f) => markedIds.has(f.id))) return false;
@@ -302,7 +315,7 @@ export default function App() {
       return b.reclaimableBytes - a.reclaimableBytes || b.files.length - a.files.length;
     });
   }, [
-    scanResult,
+    activeGroups,
     searchQuery,
     sortBy,
     filterBy,
@@ -313,12 +326,29 @@ export default function App() {
   ]);
 
   const activeGroup = useMemo(() => {
-    if (!scanResult) return null;
-    const found = scanResult.duplicateGroups.find(
-      (g) => g.hash === selectedGroupHash
-    );
+    const found = filteredGroups.find((g) => g.hash === selectedGroupHash);
     return found ?? filteredGroups[0] ?? null;
-  }, [scanResult, selectedGroupHash, filteredGroups]);
+  }, [selectedGroupHash, filteredGroups]);
+
+  const handleIgnoreGroup = (group: DuplicateGroup) => {
+    setIgnoredGroupHashes((prev) => {
+      const next = new Set(prev);
+      next.add(group.hash);
+      return next;
+    });
+    // Also unmark any files in this ignored group so they are never quarantined
+    setMarkedIds((prev) => {
+      const next = new Set(prev);
+      for (const f of group.files) {
+        next.delete(f.id);
+      }
+      return next;
+    });
+    showToast(
+      "success",
+      `Grupo ignorado (${group.files.length} fotos intactas).`
+    );
+  };
 
   const handleMoveFolder = (index: number, direction: -1 | 1) => {
     const target = index + direction;
@@ -336,21 +366,21 @@ export default function App() {
     if (!scanResult) return;
     const order = orderedFolders.map((f) => f.folder);
     const next = selectByFolderPriority(
-      scanResult.duplicateGroups,
+      filteredGroups,
       order,
       folderScope
     );
     setMarkedIds(next);
     showToast(
       "success",
-      `Prioridad aplicada: ${next.size} copias marcadas para cuarentena.`
+      `Prioridad aplicada a ${filteredGroups.length} grupos: ${next.size} copias marcadas.`
     );
   };
 
   const handleKeepFolder = (folder: string) => {
     if (!scanResult) return;
     const next = selectKeepFolder(
-      scanResult.duplicateGroups,
+      filteredGroups,
       markedIds,
       folder,
       folderScope
@@ -362,7 +392,7 @@ export default function App() {
   const handleDiscardFolder = (folder: string) => {
     if (!scanResult) return;
     const next = selectDiscardFolder(
-      scanResult.duplicateGroups,
+      filteredGroups,
       markedIds,
       folder,
       folderScope
@@ -378,7 +408,7 @@ export default function App() {
     rule: "oldest" | "newest" | "shortest_path" | "largest"
   ) => {
     if (!scanResult) return;
-    const next = selectByQuickRule(scanResult.duplicateGroups, rule);
+    const next = selectByQuickRule(filteredGroups, rule);
     setMarkedIds(next);
     const label =
       rule === "largest"
@@ -819,7 +849,8 @@ export default function App() {
 
             <GroupList
               groups={filteredGroups}
-              totalGroupsCount={scanResult.duplicateGroups.length}
+              totalGroupsCount={activeGroups.length}
+              ignoredCount={ignoredGroupHashes.size}
               selectedGroupHash={activeGroup?.hash ?? null}
               markedIds={markedIds}
               unsafeGroupHashes={selectionStats.unsafeGroupHashes}
@@ -836,6 +867,7 @@ export default function App() {
                 setActiveFolderFilter(null);
                 setActivePairFilter(null);
               }}
+              onRestoreIgnored={() => setIgnoredGroupHashes(new Set())}
             />
 
             <GroupInspector
@@ -844,6 +876,8 @@ export default function App() {
               onToggleFile={handleToggleFile}
               onKeepOnlyFile={handleKeepOnlyFile}
               onRevealFile={handleRevealPath}
+              onOpenCompareGrid={() => setCompareGridOpen(true)}
+              onIgnoreGroup={handleIgnoreGroup}
             />
           </main>
 
@@ -935,6 +969,15 @@ export default function App() {
           void runScan(path, scanMode);
         }}
         onClose={() => setFolderModalOpen(false)}
+      />
+
+      <CompareGridModal
+        group={compareGridOpen ? activeGroup : null}
+        markedIds={markedIds}
+        onToggleFile={handleToggleFile}
+        onKeepOnlyFile={handleKeepOnlyFile}
+        onIgnoreGroup={handleIgnoreGroup}
+        onClose={() => setCompareGridOpen(false)}
       />
 
       <GuideModal open={guideOpen} onClose={() => setGuideOpen(false)} />

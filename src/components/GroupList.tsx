@@ -19,6 +19,7 @@ import { PhotoThumb } from "./PhotoThumb";
 interface GroupListProps {
   groups: DuplicateGroup[];
   totalGroupsCount: number;
+  ignoredCount: number;
   selectedGroupHash: string | null;
   markedIds: Set<string>;
   unsafeGroupHashes: Set<string>;
@@ -32,6 +33,7 @@ interface GroupListProps {
   onSortChange: (sort: GroupSort) => void;
   onFilterChange: (filter: GroupFilter) => void;
   onClearFolderFilters: () => void;
+  onRestoreIgnored: () => void;
 }
 
 const PAGE_SIZE = 60;
@@ -39,6 +41,7 @@ const PAGE_SIZE = 60;
 export function GroupList({
   groups,
   totalGroupsCount,
+  ignoredCount,
   selectedGroupHash,
   markedIds,
   unsafeGroupHashes,
@@ -52,6 +55,7 @@ export function GroupList({
   onSortChange,
   onFilterChange,
   onClearFolderFilters,
+  onRestoreIgnored,
 }: GroupListProps) {
   const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
   const visibleGroups = groups.slice(0, visibleLimit);
@@ -106,6 +110,7 @@ export function GroupList({
             {(
               [
                 ["all", "Todos"],
+                ["exact_only", "Solo ≥ 98%"],
                 ["selected", "Con selección"],
                 ["undecided", "Sin decidir"],
               ] as const
@@ -141,6 +146,16 @@ export function GroupList({
                     : ""}
                 </span>
                 <X className="h-3 w-3 shrink-0" />
+              </button>
+            )}
+
+            {ignoredCount > 0 && (
+              <button
+                type="button"
+                onClick={onRestoreIgnored}
+                className="inline-flex items-center gap-1 rounded-md border border-zinc-300 px-2 py-1 text-[11px] font-medium text-stone-600 hover:bg-stone-100 dark:border-zinc-700 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+              >
+                {ignoredCount} ignorado{ignoredCount === 1 ? "" : "s"} · Mostrar
               </button>
             )}
           </div>

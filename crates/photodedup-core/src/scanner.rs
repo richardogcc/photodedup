@@ -10,7 +10,7 @@ use jwalk::{Parallelism, WalkDir};
 use rayon::prelude::*;
 
 use crate::cache::{CachedFileRecord, ScanCache};
-use crate::exif_thumb::compute_visual_dhash_fast;
+use crate::exif_thumb::{compute_visual_dhash_fast, rgb_signature_mae};
 use crate::models::{
     DuplicateGroup, FolderSummary, PhotoFile, ScanDiagnostics, ScanMode, ScanProgress, ScanResult,
 };
@@ -23,6 +23,7 @@ const NAS_IO_THREADS: usize = 8;
 const CACHE_FLUSH_BATCH_SIZE: usize = 150;
 const MAX_SAMPLE_ERRORS: usize = 10;
 const VISUAL_MAX_HAMMING: u32 = 4;
+const RGB_MAX_MAE: f32 = 11.5;
 
 const PHOTO_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "jpe", "jfif", "png", "webp", "heic", "heif", "gif", "bmp", "tif", "tiff",
@@ -605,82 +606,98 @@ where
         let read_err_count = AtomicUsize::new(0);
         let sample_errs = Mutex::new(Vec::<String>::new());
 
-        let visual_hashes: Vec<(usize, Option<u64>, Option<u32>, Option<u32>)> = pool.install(|| {
-            all_files
-                .par_iter()
-                .enumerate()
-                .filter_map(|(idx, candidate)| {
-                    if cancel.load(Ordering::Relaxed) {
-                        return None;
-                    }
+        let visual_hashes: Vec<(usize, Option<u64>, Option<u32>, Option<u32>, Option<Vec<u8>>)> =
+            pool.install(|| {
+                all_files
+                    .par_iter()
+                    .enumerate()
+                    .filter_map(|(idx, candidate)| {
+                        if cancel.load(Ordering::Relaxed) {
+                            return None;
+                        }
 
-                    // 1. Check SQLite cache first (zero network I/O!)
-                    if let Some(rec) = cached_map.get(&candidate.path_str) {
-                        if rec.size == candidate.size && rec.modified_ms == candidate.modified_ms {
-                            if let Some(cached_dhash) = rec.dhash {
-                                cache_hits.fetch_add(1, Ordering::Relaxed);
-                                let done = done_counter.fetch_add(1, Ordering::Relaxed) + 1;
-                                if done % 50 == 0 || done == total {
-                                    on_progress(ScanProgress {
-                                        phase: "visual_hash".to_string(),
-                                        files_found: total_photos_scanned,
-                                        processed: done,
-                                        total,
-                                        current_path: candidate.path_str.clone(),
-                                    });
+                        // 1. Check SQLite cache first (zero network I/O!)
+                        if let Some(rec) = cached_map.get(&candidate.path_str) {
+                            if rec.size == candidate.size
+                                && rec.modified_ms == candidate.modified_ms
+                            {
+                                if let Some(cached_dhash) = rec.dhash {
+                                    cache_hits.fetch_add(1, Ordering::Relaxed);
+                                    let done = done_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                                    if done % 50 == 0 || done == total {
+                                        on_progress(ScanProgress {
+                                            phase: "visual_hash".to_string(),
+                                            files_found: total_photos_scanned,
+                                            processed: done,
+                                            total,
+                                            current_path: candidate.path_str.clone(),
+                                        });
+                                    }
+                                    return Some((
+                                        idx,
+                                        Some(cached_dhash),
+                                        rec.width,
+                                        rec.height,
+                                        rec.rgb_sig.clone(),
+                                    ));
                                 }
-                                return Some((idx, Some(cached_dhash), rec.width, rec.height));
                             }
                         }
-                    }
 
-                    // 2. Compute via 96 KB EXIF thumbnail fast-path (fallback full image)
-                    let res = compute_visual_dhash_fast(&candidate.path);
-                    let done = done_counter.fetch_add(1, Ordering::Relaxed) + 1;
-                    if done % 20 == 0 || done == total {
-                        on_progress(ScanProgress {
-                            phase: "visual_hash".to_string(),
-                            files_found: total_photos_scanned,
-                            processed: done,
-                            total,
-                            current_path: candidate.path_str.clone(),
-                        });
-                    }
-
-                    match res {
-                        Ok(Some(outcome)) => {
-                            if outcome.used_exif_thumb {
-                                exif_hits.fetch_add(1, Ordering::Relaxed);
-                            }
-                            cache_writer.push(CachedFileRecord {
-                                path: candidate.path_str.clone(),
-                                size: candidate.size,
-                                modified_ms: candidate.modified_ms,
-                                partial_hash: None,
-                                full_hash: None,
-                                dhash: Some(outcome.dhash),
-                                width: outcome.width,
-                                height: outcome.height,
+                        // 2. Compute via 96 KB EXIF thumbnail fast-path (fallback full image)
+                        let res = compute_visual_dhash_fast(&candidate.path);
+                        let done = done_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                        if done % 20 == 0 || done == total {
+                            on_progress(ScanProgress {
+                                phase: "visual_hash".to_string(),
+                                files_found: total_photos_scanned,
+                                processed: done,
+                                total,
+                                current_path: candidate.path_str.clone(),
                             });
-                            Some((idx, Some(outcome.dhash), outcome.width, outcome.height))
                         }
-                        Ok(None) => {
-                            undecodable.fetch_add(1, Ordering::Relaxed);
-                            Some((idx, None, None, None))
-                        }
-                        Err(e) => {
-                            read_err_count.fetch_add(1, Ordering::Relaxed);
-                            if let Ok(mut guard) = sample_errs.lock() {
-                                if guard.len() < MAX_SAMPLE_ERRORS {
-                                    guard.push(e);
+
+                        match res {
+                            Ok(Some(outcome)) => {
+                                if outcome.used_exif_thumb {
+                                    exif_hits.fetch_add(1, Ordering::Relaxed);
                                 }
+                                cache_writer.push(CachedFileRecord {
+                                    path: candidate.path_str.clone(),
+                                    size: candidate.size,
+                                    modified_ms: candidate.modified_ms,
+                                    partial_hash: None,
+                                    full_hash: None,
+                                    dhash: Some(outcome.dhash),
+                                    width: outcome.width,
+                                    height: outcome.height,
+                                    rgb_sig: Some(outcome.rgb_sig.clone()),
+                                });
+                                Some((
+                                    idx,
+                                    Some(outcome.dhash),
+                                    outcome.width,
+                                    outcome.height,
+                                    Some(outcome.rgb_sig),
+                                ))
                             }
-                            None
+                            Ok(None) => {
+                                undecodable.fetch_add(1, Ordering::Relaxed);
+                                Some((idx, None, None, None, None))
+                            }
+                            Err(e) => {
+                                read_err_count.fetch_add(1, Ordering::Relaxed);
+                                if let Ok(mut guard) = sample_errs.lock() {
+                                    if guard.len() < MAX_SAMPLE_ERRORS {
+                                        guard.push(e);
+                                    }
+                                }
+                                None
+                            }
                         }
-                    }
-                })
-                .collect()
-        });
+                    })
+                    .collect()
+            });
 
         // Always flush cache even if cancelled so partial progress is saved!
         cache_writer.flush();
@@ -708,52 +725,46 @@ where
         }
 
         // Attach discovered dimensions so finalize_group skips re-opening files over SMB
-        for &(idx, _h, w, h) in &visual_hashes {
+        for (idx, _h, w, h, _rgb) in &visual_hashes {
             if w.is_some() && h.is_some() {
-                all_files[idx].width = w;
-                all_files[idx].height = h;
+                all_files[*idx].width = *w;
+                all_files[*idx].height = *h;
             }
         }
 
         // Filter out degenerate low-entropy hashes (e.g. nearly solid dark/white frames)
-        // that otherwise collide across unrelated photos.
-        let decoded: Vec<(usize, u64)> = visual_hashes
+        let mut decoded: Vec<(usize, u64, Option<Vec<u8>>)> = visual_hashes
             .into_iter()
-            .filter_map(|(i, h, _, _)| {
+            .filter_map(|(i, h, _, _, rgb)| {
                 let hash = h?;
                 let ones = hash.count_ones();
                 if !(4..=60).contains(&ones) {
                     return None;
                 }
-                Some((i, hash))
+                Some((i, hash, rgb))
             })
             .collect();
 
         // 8-band 8-bit LSH index guarantees finding every pair with Hamming distance <= 4
         let mut bands: [HashMap<u8, Vec<usize>>; 8] = Default::default();
-        for (pos, &(_file_idx, hash)) in decoded.iter().enumerate() {
+        for (pos, &(_file_idx, hash, _)) in decoded.iter().enumerate() {
             for b in 0..8 {
                 let key = ((hash >> (b * 8)) & 0xFF) as u8;
                 bands[b].entry(key).or_default().push(pos);
             }
         }
 
-        // Non-chaining seed-based clustering: every member in a group must match the group's
-        // anchor directly within VISUAL_MAX_HAMMING AND have compatible aspect ratio.
-        // This eliminates Union-Find "snowball" mega-clusters across burst or similar scenes.
-        let mut assigned = vec![false; decoded.len()];
-        let mut clusters: Vec<(u64, u32, Vec<usize>)> = Vec::new();
+        // Pre-pass: gather candidate neighbors from dHash + aspect ratio
+        let mut candidate_neighbors: Vec<Vec<(usize, u32)>> = vec![Vec::new(); decoded.len()];
+        let mut need_rgb_positions: HashSet<usize> = HashSet::new();
 
         for pos in 0..decoded.len() {
-            if assigned[pos] {
-                continue;
-            }
-            let (seed_file_idx, seed_hash) = decoded[pos];
-            let seed_dims = (all_files[seed_file_idx].width, all_files[seed_file_idx].height);
-
+            let (seed_file_idx, seed_hash, _) = decoded[pos];
+            let seed_dims = (
+                all_files[seed_file_idx].width,
+                all_files[seed_file_idx].height,
+            );
             let mut checked = HashSet::new();
-            let mut members = vec![pos];
-            let mut max_dist_in_group: u32 = 0;
 
             for b in 0..8 {
                 let key = ((seed_hash >> (b * 8)) & 0xFF) as u8;
@@ -762,10 +773,10 @@ where
                         continue;
                     }
                     for &other_pos in bucket {
-                        if other_pos <= pos || assigned[other_pos] || !checked.insert(other_pos) {
+                        if other_pos <= pos || !checked.insert(other_pos) {
                             continue;
                         }
-                        let (other_file_idx, other_hash) = decoded[other_pos];
+                        let (other_file_idx, other_hash, _) = decoded[other_pos];
                         let dist = (seed_hash ^ other_hash).count_ones();
                         if dist > VISUAL_MAX_HAMMING {
                             continue;
@@ -777,11 +788,122 @@ where
                         if !dims_compatible(seed_dims, other_dims) {
                             continue;
                         }
-                        members.push(other_pos);
-                        if dist > max_dist_in_group {
-                            max_dist_in_group = dist;
+                        candidate_neighbors[pos].push((other_pos, dist));
+                        if decoded[pos].2.is_none() {
+                            need_rgb_positions.insert(pos);
+                        }
+                        if decoded[other_pos].2.is_none() {
+                            need_rgb_positions.insert(other_pos);
                         }
                     }
+                }
+            }
+        }
+
+        // Stage B: Compute 16×16 RGB signatures ONLY for candidate photos missing rgb_sig in cache
+        if !need_rgb_positions.is_empty() {
+            let to_verify: Vec<usize> = need_rgb_positions.into_iter().collect();
+            let verify_total = to_verify.len();
+            let verify_done = AtomicUsize::new(0);
+            on_progress(ScanProgress {
+                phase: "visual_verify".to_string(),
+                files_found: total_photos_scanned,
+                processed: 0,
+                total: verify_total,
+                current_path: String::new(),
+            });
+
+            let computed_rgbs: Vec<(usize, Vec<u8>)> = pool.install(|| {
+                to_verify
+                    .into_par_iter()
+                    .filter_map(|pos| {
+                        if cancel.load(Ordering::Relaxed) {
+                            return None;
+                        }
+                        let file_idx = decoded[pos].0;
+                        let candidate = &all_files[file_idx];
+                        let done = verify_done.fetch_add(1, Ordering::Relaxed) + 1;
+                        if done % 20 == 0 || done == verify_total {
+                            on_progress(ScanProgress {
+                                phase: "visual_verify".to_string(),
+                                files_found: total_photos_scanned,
+                                processed: done,
+                                total: verify_total,
+                                current_path: candidate.path_str.clone(),
+                            });
+                        }
+                        match compute_visual_dhash_fast(&candidate.path) {
+                            Ok(Some(outcome)) => {
+                                cache_writer.push(CachedFileRecord {
+                                    path: candidate.path_str.clone(),
+                                    size: candidate.size,
+                                    modified_ms: candidate.modified_ms,
+                                    partial_hash: None,
+                                    full_hash: None,
+                                    dhash: Some(outcome.dhash),
+                                    width: outcome.width,
+                                    height: outcome.height,
+                                    rgb_sig: Some(outcome.rgb_sig.clone()),
+                                });
+                                Some((pos, outcome.rgb_sig))
+                            }
+                            _ => None,
+                        }
+                    })
+                    .collect()
+            });
+
+            cache_writer.flush();
+
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(empty_cancelled_result(
+                    root,
+                    mode,
+                    total_photos_scanned,
+                    diagnostics,
+                    start.elapsed().as_millis() as u64,
+                ));
+            }
+
+            for (pos, sig) in computed_rgbs {
+                decoded[pos].2 = Some(sig);
+            }
+        }
+
+        // Strict non-chaining seed clustering verified by BOTH dHash AND 16×16 RGB color MAE!
+        let mut assigned = vec![false; decoded.len()];
+        let mut clusters: Vec<(u64, u8, Vec<usize>)> = Vec::new();
+
+        for pos in 0..decoded.len() {
+            if assigned[pos] || candidate_neighbors[pos].is_empty() {
+                continue;
+            }
+            let Some(seed_rgb) = decoded[pos].2.as_deref() else {
+                continue;
+            };
+            let seed_hash = decoded[pos].1;
+
+            let mut members = vec![pos];
+            let mut max_dist_in_group: u32 = 0;
+            let mut max_mae_in_group: f32 = 0.0;
+
+            for &(other_pos, dist) in &candidate_neighbors[pos] {
+                if assigned[other_pos] {
+                    continue;
+                }
+                let Some(other_rgb) = decoded[other_pos].2.as_deref() else {
+                    continue;
+                };
+                let mae = rgb_signature_mae(seed_rgb, other_rgb);
+                if mae > RGB_MAX_MAE {
+                    continue;
+                }
+                members.push(other_pos);
+                if dist > max_dist_in_group {
+                    max_dist_in_group = dist;
+                }
+                if mae > max_mae_in_group {
+                    max_mae_in_group = mae;
                 }
             }
 
@@ -789,7 +911,14 @@ where
                 for &m in &members {
                     assigned[m] = true;
                 }
-                clusters.push((seed_hash, max_dist_in_group, members));
+                let similarity = if max_mae_in_group <= 2.5 && max_dist_in_group == 0 {
+                    100u8
+                } else {
+                    (100.0 - max_mae_in_group * 0.72)
+                        .round()
+                        .clamp(85.0, 99.0) as u8
+                };
+                clusters.push((seed_hash, similarity, members));
             }
         }
 
@@ -802,8 +931,7 @@ where
         });
 
         let mut duplicate_groups: Vec<DuplicateGroup> = Vec::new();
-        for (seed_hash, max_dist, members) in clusters {
-            let similarity = ((64u32.saturating_sub(max_dist)) * 100 / 64) as u8;
+        for (seed_hash, similarity, members) in clusters {
             let key_hash = blake3::hash(format!("vis:{:016x}:{}", seed_hash, members[0]).as_bytes())
                 .to_hex()
                 .to_string();
@@ -933,6 +1061,7 @@ where
                             dhash: None,
                             width: None,
                             height: None,
+                            rgb_sig: None,
                         });
                         Some((candidate, h, is_full))
                     }
@@ -1046,6 +1175,7 @@ where
                             dhash: None,
                             width: None,
                             height: None,
+                            rgb_sig: None,
                         });
                         Some((candidate, h))
                     }
