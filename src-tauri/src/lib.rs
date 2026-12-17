@@ -11,7 +11,7 @@ use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::models::{
-    QuarantineBatch, QuarantineRequestItem, QuarantineResult, RestoreResult, ScanResult,
+    QuarantineBatch, QuarantineRequestItem, QuarantineResult, RestoreResult, ScanMode, ScanResult,
 };
 
 struct ScanControl {
@@ -23,13 +23,15 @@ async fn scan_directory(
     app: AppHandle,
     control: State<'_, ScanControl>,
     root_dir: String,
+    scan_mode: Option<ScanMode>,
 ) -> Result<ScanResult, String> {
     control.cancel_flag.store(false, Ordering::Relaxed);
     let cancel = Arc::clone(&control.cancel_flag);
     let root_path = PathBuf::from(root_dir);
+    let mode = scan_mode.unwrap_or(ScanMode::Exact);
 
     tauri::async_runtime::spawn_blocking(move || {
-        scanner::scan_directory(&root_path, cancel, |progress| {
+        scanner::scan_directory(&root_path, mode, cancel, |progress| {
             let _ = app.emit("scan-progress", progress);
         })
     })

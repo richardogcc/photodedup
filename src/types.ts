@@ -1,3 +1,5 @@
+export type ScanMode = "exact" | "filename" | "visual";
+
 export interface PhotoFile {
   id: string;
   path: string;
@@ -15,6 +17,8 @@ export interface PhotoFile {
 export interface DuplicateGroup {
   hash: string;
   shortHash: string;
+  matchKind: "exact" | "filename" | "visual" | string;
+  similarityPct: number | null;
   size: number;
   reclaimableBytes: number;
   files: PhotoFile[];
@@ -28,8 +32,20 @@ export interface FolderSummary {
   totalBytes: number;
 }
 
+export interface ScanDiagnostics {
+  sameSizeCandidates: number;
+  sameNameGroupsHint: number;
+  sameNameFilesHint: number;
+  walkErrors: number;
+  readErrors: number;
+  skippedSymlinks: number;
+  undecodableVisual: number;
+  sampleErrors: string[];
+}
+
 export interface ScanResult {
   rootDir: string;
+  scanMode: ScanMode;
   totalPhotosScanned: number;
   skippedUniqueSize: number;
   partialHashed: number;
@@ -39,12 +55,13 @@ export interface ScanResult {
   totalReclaimableBytes: number;
   topFolders: FolderSummary[];
   parentFolders: FolderSummary[];
+  diagnostics: ScanDiagnostics;
   durationMs: number;
   cancelled: boolean;
 }
 
 export interface ScanProgress {
-  phase: "walking" | "partial_hash" | "full_hash" | "finalizing";
+  phase: "walking" | "partial_hash" | "full_hash" | "visual_hash" | "finalizing";
   filesFound: number;
   processed: number;
   total: number;

@@ -4,11 +4,6 @@ function getFolderKey(file: PhotoFile, scope: FolderScope): string {
   return scope === "top" ? file.topFolder : file.parentFolder;
 }
 
-/**
- * Applies a ranked folder priority list across all duplicate groups.
- * In each group, keeps the single copy belonging to the highest-priority folder
- * (tie-breaking by shortest path, then oldest modification date) and marks all others for quarantine.
- */
 export function selectByFolderPriority(
   groups: DuplicateGroup[],
   priorityOrder: string[],
@@ -25,13 +20,13 @@ export function selectByFolderPriority(
       const rankA = rankMap.get(getFolderKey(a, scope)) ?? Number.MAX_SAFE_INTEGER;
       const rankB = rankMap.get(getFolderKey(b, scope)) ?? Number.MAX_SAFE_INTEGER;
       if (rankA !== rankB) return rankA - rankB;
+      if (b.size !== a.size) return b.size - a.size;
       if (a.relativePath.length !== b.relativePath.length) {
         return a.relativePath.length - b.relativePath.length;
       }
       return a.modifiedMs - b.modifiedMs;
     });
 
-    // Keep index 0, mark the rest
     for (let i = 1; i < sorted.length; i++) {
       marked.add(sorted[i].id);
     }
@@ -39,11 +34,6 @@ export function selectByFolderPriority(
   return marked;
 }
 
-/**
- * Keeps a copy from `targetFolder` in every group that contains it,
- * marking all other copies in those groups for quarantine. Preserves existing
- * selections in groups that do not involve `targetFolder`.
- */
 export function selectKeepFolder(
   groups: DuplicateGroup[],
   currentMarked: Set<string>,
@@ -56,9 +46,11 @@ export function selectKeepFolder(
     const inTarget = group.files.filter((f) => getFolderKey(f, scope) === targetFolder);
     if (inTarget.length === 0) continue;
 
-    // Pick the cleanest copy inside targetFolder to keep
     const sortedTarget = [...inTarget].sort(
-      (a, b) => a.relativePath.length - b.relativePath.length || a.modifiedMs - b.modifiedMs
+      (a, b) =>
+        b.size - a.size ||
+        a.relativePath.length - b.relativePath.length ||
+        a.modifiedMs - b.modifiedMs
     );
     const keeperId = sortedTarget[0].id;
 
@@ -74,10 +66,6 @@ export function selectKeepFolder(
   return next;
 }
 
-/**
- * Marks copies inside `targetFolder` for quarantine ONLY in groups that also have
- * at least one copy outside `targetFolder` (or keeps one copy if all copies live inside `targetFolder`).
- */
 export function selectDiscardFolder(
   groups: DuplicateGroup[],
   currentMarked: Set<string>,
@@ -92,7 +80,6 @@ export function selectDiscardFolder(
 
     const outside = group.files.filter((f) => getFolderKey(f, scope) !== targetFolder);
     if (outside.length > 0) {
-      // Ensure at least one outside copy is kept
       const anyOutsideKept = outside.some((f) => !next.has(f.id));
       if (!anyOutsideKept) {
         next.delete(outside[0].id);
@@ -101,9 +88,11 @@ export function selectDiscardFolder(
         next.add(f.id);
       }
     } else if (inTarget.length > 1) {
-      // All copies are in the same folder: keep one, discard extras
       const sorted = [...inTarget].sort(
-        (a, b) => a.relativePath.length - b.relativePath.length || a.modifiedMs - b.modifiedMs
+        (a, b) =>
+          b.size - a.size ||
+          a.relativePath.length - b.relativePath.length ||
+          a.modifiedMs - b.modifiedMs
       );
       next.delete(sorted[0].id);
       for (let i = 1; i < sorted.length; i++) {
@@ -117,20 +106,27 @@ export function selectDiscardFolder(
 
 export function selectByQuickRule(
   groups: DuplicateGroup[],
-  rule: "oldest" | "newest" | "shortest_path"
+  rule: "oldest" | "newest" | "shortest_path" | "largest"
 ): Set<string> {
   const marked = new Set<string>();
   for (const group of groups) {
     if (group.files.length < 2) continue;
 
     const sorted = [...group.files].sort((a, b) => {
+      if (rule === "largest") {
+        const pxA = (a.width ?? 0) * (a.height ?? 0);
+        const pxB = (b.width ?? 0) * (b.height ?? 0);
+        if (pxB !== pxA) return pxB - pxA;
+        if (b.size !== a.size) return b.size - a.size;
+        return a.modifiedMs - b.modifiedMs;
+      }
       if (rule === "oldest") {
-        return a.modifiedMs - b.modifiedMs || a.relativePath.length - b.relativePath.length;
+        return a.modifiedMs - b.modifiedMs || b.size - a.size;
       }
       if (rule === "newest") {
-        return b.modifiedMs - a.modifiedMs || a.relativePath.length - b.relativePath.length;
+        return b.modifiedMs - a.modifiedMs || b.size - a.size;
       }
-      return a.relativePath.length - b.relativePath.length || a.modifiedMs - b.modifiedMs;
+      return a.relativePath.length - b.relativePath.length || b.size - a.size;
     });
 
     for (let i = 1; i < sorted.length; i++) {

@@ -39,7 +39,7 @@ export function PhotoThumb({
   if (!loaded) {
     return (
       <div
-        className={`flex items-center justify-center bg-stone-200/70 animate-pulse ${className}`}
+        className={`flex items-center justify-center bg-stone-200/70 dark:bg-zinc-800/80 animate-pulse ${className}`}
       />
     );
   }
@@ -47,7 +47,7 @@ export function PhotoThumb({
   if (!src) {
     return (
       <div
-        className={`flex flex-col items-center justify-center gap-1 bg-stone-100 text-stone-500 ${className}`}
+        className={`flex flex-col items-center justify-center gap-1 bg-stone-100 text-stone-500 dark:bg-zinc-900 dark:text-zinc-400 ${className}`}
       >
         <ImageIcon className="h-5 w-5 opacity-60" />
         <span className="text-[10px] font-semibold tracking-wider uppercase">

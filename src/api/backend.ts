@@ -4,6 +4,7 @@ import type {
   QuarantineRequestItem,
   QuarantineResult,
   RestoreResult,
+  ScanMode,
   ScanProgress,
   ScanResult,
 } from "../types";
@@ -25,9 +26,9 @@ function makeSvgPhoto(title: string, c1: string, c2: string, accent: string, tag
     </defs>
     <rect width="800" height="560" fill="url(#g)"/>
     <circle cx="620" cy="140" r="68" fill="${accent}" opacity="0.82"/>
-    <path d="M0 430 L190 280 L360 390 L540 240 L800 410 L800 560 L0 560 Z" fill="#1c1917" opacity="0.28"/>
-    <path d="M0 470 L250 350 L490 450 L720 330 L800 390 L800 560 L0 560 Z" fill="#1c1917" opacity="0.42"/>
-    <rect x="32" y="32" rx="10" width="144" height="34" fill="#1c1917" opacity="0.55"/>
+    <path d="M0 430 L190 280 L360 390 L540 240 L800 410 L800 560 L0 560 Z" fill="#18181b" opacity="0.28"/>
+    <path d="M0 470 L250 350 L490 450 L720 330 L800 390 L800 560 L0 560 Z" fill="#18181b" opacity="0.42"/>
+    <rect x="32" y="32" rx="10" width="144" height="34" fill="#18181b" opacity="0.55"/>
     <text x="50" y="54" font-family="system-ui, sans-serif" font-size="14" font-weight="600" fill="#ffffff">${tag}</text>
     <text x="36" y="520" font-family="system-ui, sans-serif" font-size="24" font-weight="600" fill="#ffffff" opacity="0.92">${title}</text>
   </svg>`;
@@ -46,85 +47,53 @@ const DEMO_THUMBS: Record<string, string> = {
 let demoBatches: QuarantineBatch[] = [];
 let demoQuarantinedPaths = new Set<string>();
 
-function buildDemoScanResult(): ScanResult {
-  const root = "/Volumes/UgreenNAS/Photos";
+function buildDemoScanResult(mode: ScanMode): ScanResult {
+  const root = "/Volumes/personal_folder/Photos";
   const now = Date.now();
   const day = 86_400_000;
 
   const rawGroups: Array<{
     shortHash: string;
-    size: number;
-    w: number;
-    h: number;
-    ext: string;
-    copies: Array<{ rel: string; daysAgo: number }>;
+    matchKind: "exact" | "filename" | "visual";
+    similarityPct: number | null;
+    copies: Array<{ rel: string; size: number; w: number; h: number; ext: string; daysAgo: number }>;
   }> = [
     {
       shortHash: "9f2a4c8e1b0d",
-      size: 6_420_112,
-      w: 4032,
-      h: 3024,
-      ext: "jpg",
+      matchKind: mode === "filename" ? "filename" : mode === "visual" ? "visual" : "exact",
+      similarityPct: mode === "filename" ? null : 100,
       copies: [
-        { rel: "PC_Camara/2025/Verano_Menorca/IMG_4821.jpg", daysAgo: 180 },
-        { rel: "iPhone_15_Pro/DCIM/2025_08/IMG_4821.jpg", daysAgo: 179 },
-        { rel: "Movil_Antiguo/Backup_2025/IMG_4821_copy.jpg", daysAgo: 120 },
+        { rel: "PC_Camara/2025/Verano_Menorca/IMG_4821.jpg", size: 6_420_112, w: 4032, h: 3024, ext: "jpg", daysAgo: 180 },
+        { rel: "iPhone_15_Pro/DCIM/2025_08/IMG_4821.HEIC", size: mode === "exact" ? 6_420_112 : 3_110_400, w: 4032, h: 3024, ext: mode === "exact" ? "jpg" : "heic", daysAgo: 179 },
+        { rel: "Movil_Antiguo/Backup_2025/IMG_4821 (1).jpg", size: mode === "exact" ? 6_420_112 : 6_418_900, w: 4032, h: 3024, ext: "jpg", daysAgo: 120 },
       ],
     },
     {
       shortHash: "c3e910a77f22",
-      size: 11_840_500,
-      w: 6000,
-      h: 4000,
-      ext: "jpg",
+      matchKind: mode === "filename" ? "filename" : mode === "visual" ? "visual" : "exact",
+      similarityPct: mode === "filename" ? null : 98,
       copies: [
-        { rel: "PC_Camara/2024/Asturias/DSC02914.jpg", daysAgo: 420 },
-        { rel: "Movil_Antiguo/Exportadas/DSC02914.jpg", daysAgo: 310 },
+        { rel: "PC_Camara/2024/Asturias/DSC02914.jpg", size: 11_840_500, w: 6000, h: 4000, ext: "jpg", daysAgo: 420 },
+        { rel: "Movil_Antiguo/Exportadas/DSC02914.jpg", size: mode === "exact" ? 11_840_500 : 4_210_100, w: mode === "exact" ? 6000 : 3000, h: mode === "exact" ? 4000 : 2000, ext: "jpg", daysAgo: 310 },
       ],
     },
     {
       shortHash: "4b81d3f09e7a",
-      size: 4_912_340,
-      w: 4000,
-      h: 3000,
-      ext: "jpg",
+      matchKind: mode === "filename" ? "filename" : mode === "visual" ? "visual" : "exact",
+      similarityPct: mode === "filename" ? null : 95,
       copies: [
-        { rel: "iPhone_15_Pro/DCIM/2025_03/IMG_3109.jpg", daysAgo: 260 },
-        { rel: "Movil_Antiguo/Camera/IMG_3109.jpg", daysAgo: 258 },
-        { rel: "Backup_WhatsApp/Sent/IMG-20250312-WA0014.jpg", daysAgo: 257 },
+        { rel: "iPhone_15_Pro/DCIM/2025_03/IMG_3109.jpg", size: 4_912_340, w: 4000, h: 3000, ext: "jpg", daysAgo: 260 },
+        { rel: "Movil_Antiguo/Camera/IMG_3109.jpg", size: 4_912_340, w: 4000, h: 3000, ext: "jpg", daysAgo: 258 },
+        { rel: "Backup_WhatsApp/Sent/IMG-20250312-WA0014.jpg", size: mode === "exact" ? 4_912_340 : 412_800, w: mode === "exact" ? 4000 : 1600, h: mode === "exact" ? 3000 : 1200, ext: "jpg", daysAgo: 257 },
       ],
     },
     {
       shortHash: "d1208b6f4e11",
-      size: 5_380_024,
-      w: 4032,
-      h: 3024,
-      ext: "jpg",
+      matchKind: mode === "filename" ? "filename" : mode === "visual" ? "visual" : "exact",
+      similarityPct: mode === "filename" ? null : 100,
       copies: [
-        { rel: "PC_Camara/2025/Cadiz/IMG_5190.jpg", daysAgo: 145 },
-        { rel: "iPhone_15_Pro/DCIM/2025_07/IMG_5190.jpg", daysAgo: 144 },
-      ],
-    },
-    {
-      shortHash: "7a54e1b28c90",
-      size: 3_815_900,
-      w: 3024,
-      h: 4032,
-      ext: "jpg",
-      copies: [
-        { rel: "iPhone_15_Pro/DCIM/2025_11/IMG_6042.jpg", daysAgo: 42 },
-        { rel: "Backup_WhatsApp/Images/IMG_6042.jpg", daysAgo: 40 },
-      ],
-    },
-    {
-      shortHash: "e61c92a40b55",
-      size: 2_950_400,
-      w: 3000,
-      h: 4000,
-      ext: "png",
-      copies: [
-        { rel: "Movil_Antiguo/Camera/PXL_20241008_192201.png", daysAgo: 380 },
-        { rel: "Movil_Antiguo/Backup_Google/PXL_20241008_192201.png", daysAgo: 210 },
+        { rel: "PC_Camara/2025/Cadiz/IMG_5190.jpg", size: 5_380_024, w: 4032, h: 3024, ext: "jpg", daysAgo: 145 },
+        { rel: "iPhone_15_Pro/DCIM/2025_07/IMG_5190.jpg", size: 5_380_024, w: 4032, h: 3024, ext: "jpg", daysAgo: 144 },
       ],
     },
   ];
@@ -145,20 +114,24 @@ function buildDemoScanResult(): ScanResult {
           fileName,
           parentFolder,
           topFolder,
-          size: g.size,
+          size: c.size,
           modifiedMs: now - c.daysAgo * day,
-          extension: g.ext,
-          width: g.w,
-          height: g.h,
+          extension: c.ext,
+          width: c.w,
+          height: c.h,
         };
       });
 
     if (activeFiles.length < 2) continue;
+    const maxSize = Math.max(...activeFiles.map((f) => f.size));
+    const sumSize = activeFiles.reduce((acc, f) => acc + f.size, 0);
     groups.push({
       hash: `${g.shortHash}0000000000000000000000000000000000000000000000000000`,
       shortHash: g.shortHash,
-      size: g.size,
-      reclaimableBytes: g.size * (activeFiles.length - 1),
+      matchKind: g.matchKind,
+      similarityPct: g.similarityPct,
+      size: maxSize,
+      reclaimableBytes: sumSize - maxSize,
       files: activeFiles,
       topFolders: Array.from(new Set(activeFiles.map((f) => f.topFolder))).sort(),
     });
@@ -190,16 +163,27 @@ function buildDemoScanResult(): ScanResult {
 
   return {
     rootDir: root,
-    totalPhotosScanned: 4820,
-    skippedUniqueSize: 4698,
+    scanMode: mode,
+    totalPhotosScanned: 11_255,
+    skippedUniqueSize: 11_133,
     partialHashed: 122,
-    fullHashed: 18,
+    fullHashed: 14,
     duplicateGroups: groups,
     totalDuplicateFiles: groups.reduce((acc, g) => acc + g.files.length, 0),
     totalReclaimableBytes: groups.reduce((acc, g) => acc + g.reclaimableBytes, 0),
     topFolders: buildSummaries(true),
     parentFolders: buildSummaries(false),
-    durationMs: 1420,
+    diagnostics: {
+      sameSizeCandidates: 122,
+      sameNameGroupsHint: 4,
+      sameNameFilesHint: 10,
+      walkErrors: 0,
+      readErrors: 0,
+      skippedSymlinks: 0,
+      undecodableVisual: 0,
+      sampleErrors: [],
+    },
+    durationMs: 1120,
     cancelled: false,
   };
 }
@@ -210,7 +194,7 @@ function buildDemoScanResult(): ScanResult {
 
 export async function pickFolderDialog(): Promise<string | null> {
   if (!isTauriRuntime()) {
-    return "/Volumes/UgreenNAS/Photos";
+    return "/Volumes/personal_folder/Photos";
   }
   const { open } = await import("@tauri-apps/plugin-dialog");
   const selected = await open({
@@ -223,20 +207,26 @@ export async function pickFolderDialog(): Promise<string | null> {
 
 export async function startScan(
   rootDir: string,
+  scanMode: ScanMode,
   onProgress: (progress: ScanProgress) => void
 ): Promise<ScanResult> {
   if (!isTauriRuntime()) {
-    const phases: ScanProgress[] = [
-      { phase: "walking", filesFound: 1850, processed: 1850, total: 0, currentPath: `${rootDir}/PC_Camara/2025` },
-      { phase: "walking", filesFound: 4820, processed: 4820, total: 0, currentPath: `${rootDir}/Movil_Antiguo/Backup_2025` },
-      { phase: "partial_hash", filesFound: 4820, processed: 122, total: 122, currentPath: `${rootDir}/iPhone_15_Pro/DCIM` },
-      { phase: "full_hash", filesFound: 4820, processed: 18, total: 18, currentPath: `${rootDir}/Backup_WhatsApp/Sent` },
-    ];
+    const phases: ScanProgress[] =
+      scanMode === "visual"
+        ? [
+            { phase: "walking", filesFound: 5400, processed: 5400, total: 0, currentPath: `${rootDir}/PC_Camara/2025` },
+            { phase: "visual_hash", filesFound: 11255, processed: 11255, total: 11255, currentPath: `${rootDir}/iPhone_15_Pro/DCIM` },
+          ]
+        : [
+            { phase: "walking", filesFound: 5400, processed: 5400, total: 0, currentPath: `${rootDir}/PC_Camara/2025` },
+            { phase: "partial_hash", filesFound: 11255, processed: 122, total: 122, currentPath: `${rootDir}/iPhone_15_Pro/DCIM` },
+            { phase: "full_hash", filesFound: 11255, processed: 14, total: 14, currentPath: `${rootDir}/Backup_WhatsApp/Sent` },
+          ];
     for (const p of phases) {
       onProgress(p);
-      await new Promise((r) => setTimeout(r, 180));
+      await new Promise((r) => setTimeout(r, 150));
     }
-    return buildDemoScanResult();
+    return buildDemoScanResult(scanMode);
   }
 
   const { invoke } = await import("@tauri-apps/api/core");
@@ -246,7 +236,7 @@ export async function startScan(
   });
 
   try {
-    return await invoke<ScanResult>("scan_directory", { rootDir });
+    return await invoke<ScanResult>("scan_directory", { rootDir, scanMode });
   } finally {
     unlisten();
   }

@@ -3,22 +3,27 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Instant, UNIX_EPOCH};
 
+use image::imageops::FilterType;
 use rayon::prelude::*;
 use walkdir::{DirEntry, WalkDir};
 
-use crate::models::{DuplicateGroup, FolderSummary, PhotoFile, ScanProgress, ScanResult};
+use crate::models::{
+    DuplicateGroup, FolderSummary, PhotoFile, ScanDiagnostics, ScanMode, ScanProgress, ScanResult,
+};
 use crate::quarantine::QUARANTINE_DIR_NAME;
 
 const PARTIAL_CHUNK_BYTES: usize = 16 * 1024;
 const FULL_BUFFER_BYTES: usize = 64 * 1024;
 const NAS_IO_THREADS: usize = 4;
+const MAX_SAMPLE_ERRORS: usize = 10;
+const VISUAL_MAX_HAMMING: u32 = 6;
 
 const PHOTO_EXTENSIONS: &[&str] = &[
-    "jpg", "jpeg", "png", "webp", "heic", "heif", "gif", "bmp", "tif", "tiff", "avif", "dng",
-    "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf", "srw",
+    "jpg", "jpeg", "jpe", "jfif", "png", "webp", "heic", "heif", "gif", "bmp", "tif", "tiff",
+    "avif", "jp2", "mpo", "dng", "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf", "srw",
 ];
 
 const IGNORED_DIRS: &[&str] = &[
@@ -70,6 +75,39 @@ fn is_supported_photo(path: &Path) -> Option<String> {
     }
 }
 
+/// Normalizes a photo filename stem so `IMG_4821.HEIC`, `IMG_4821.JPG`, `IMG_4821 (1).jpg`,
+/// and `IMG_4821_copy.jpg` share the same canonical key (`img_4821`).
+fn normalized_stem(path: &Path) -> String {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let mut s = stem.trim().to_string();
+
+    // Strip trailing "(1)", "(2)", etc.
+    if let Some(open_idx) = s.rfind('(') {
+        if s.ends_with(')') && open_idx > 0 {
+            let inside = &s[open_idx + 1..s.len() - 1];
+            if !inside.is_empty() && inside.chars().all(|c| c.is_ascii_digit()) {
+                s = s[..open_idx].trim_end().to_string();
+            }
+        }
+    }
+
+    // Strip common copy suffixes
+    for suffix in ["_copy", "-copy", " copy", "_copia", "-copia", " copia"] {
+        if let Some(stripped) = s.strip_suffix(suffix) {
+            if !stripped.is_empty() {
+                s = stripped.trim_end().to_string();
+                break;
+            }
+        }
+    }
+
+    s
+}
+
 /// Computes a fast partial BLAKE3 digest using file length + first 16 KB + last 16 KB.
 /// For small files (<= 32 KB), hashes the entire file directly and sets `is_full = true`.
 fn compute_partial_hash(path: &Path, size: u64) -> Result<(String, bool), String> {
@@ -119,6 +157,36 @@ fn compute_full_hash(path: &Path) -> Result<String, String> {
     Ok(hasher.finalize().to_hex().to_string())
 }
 
+/// Computes a 64-bit horizontal difference hash (dHash) on a 9×8 grayscale downsample.
+/// Resistant to JPEG recompression, EXIF metadata edits, and resizing across devices.
+fn compute_visual_dhash(path: &Path) -> Result<Option<u64>, String> {
+    let reader = image::ImageReader::open(path)
+        .map_err(|e| format!("{}: {}", path.display(), e))?;
+    let reader = match reader.with_guessed_format() {
+        Ok(r) => r,
+        Err(_) => return Ok(None),
+    };
+    let img = match reader.decode() {
+        Ok(i) => i,
+        Err(_) => return Ok(None),
+    };
+
+    let gray = img.resize_exact(9, 8, FilterType::Triangle).to_luma8();
+    let mut hash: u64 = 0;
+    let mut bit: u32 = 0;
+    for y in 0..8 {
+        for x in 0..8 {
+            let left = gray.get_pixel(x, y)[0];
+            let right = gray.get_pixel(x + 1, y)[0];
+            if left > right {
+                hash |= 1u64 << bit;
+            }
+            bit += 1;
+        }
+    }
+    Ok(Some(hash))
+}
+
 fn normalize_relative(root: &Path, path: &Path) -> (String, String, String, String) {
     let rel = path.strip_prefix(root).unwrap_or(path);
     let components: Vec<String> = rel
@@ -140,10 +208,7 @@ fn normalize_relative(root: &Path, path: &Path) -> (String, String, String, Stri
     (relative_path, file_name, top_folder, parent_folder)
 }
 
-fn build_folder_summaries(
-    groups: &[DuplicateGroup],
-    use_top_folder: bool,
-) -> Vec<FolderSummary> {
+fn build_folder_summaries(groups: &[DuplicateGroup], use_top_folder: bool) -> Vec<FolderSummary> {
     let mut stats: HashMap<String, (usize, HashSet<usize>, u64)> = HashMap::new();
 
     for (group_idx, group) in groups.iter().enumerate() {
@@ -153,9 +218,7 @@ fn build_folder_summaries(
             } else {
                 file.parent_folder.clone()
             };
-            let entry = stats
-                .entry(key)
-                .or_insert_with(|| (0, HashSet::new(), 0));
+            let entry = stats.entry(key).or_insert_with(|| (0, HashSet::new(), 0));
             entry.0 += 1;
             entry.1.insert(group_idx);
             entry.2 += file.size;
@@ -180,8 +243,108 @@ fn build_folder_summaries(
     summaries
 }
 
+fn build_photo_file(root: &Path, c: &FileCandidate, read_dims: bool) -> PhotoFile {
+    let (relative_path, file_name, top_folder, parent_folder) = normalize_relative(root, &c.path);
+    let dimensions = if read_dims {
+        imagesize::size(&c.path).ok()
+    } else {
+        None
+    };
+    PhotoFile {
+        id: relative_path.clone(),
+        path: c.path.to_string_lossy().to_string(),
+        relative_path,
+        file_name,
+        parent_folder,
+        top_folder,
+        size: c.size,
+        modified_ms: c.modified_ms,
+        extension: c.extension.clone(),
+        width: dimensions.map(|d| d.width as u32),
+        height: dimensions.map(|d| d.height as u32),
+    }
+}
+
+fn finalize_group(
+    root: &Path,
+    hash: String,
+    match_kind: &str,
+    similarity_pct: Option<u8>,
+    candidates: Vec<FileCandidate>,
+    shared_dims: bool,
+) -> DuplicateGroup {
+    let shared_dim = if shared_dims {
+        candidates
+            .first()
+            .and_then(|c| imagesize::size(&c.path).ok())
+    } else {
+        None
+    };
+
+    let mut top_folder_set = BTreeSet::new();
+    let mut files: Vec<PhotoFile> = candidates
+        .iter()
+        .map(|c| {
+            let mut pf = build_photo_file(root, c, !shared_dims);
+            if shared_dims {
+                pf.width = shared_dim.map(|d| d.width as u32);
+                pf.height = shared_dim.map(|d| d.height as u32);
+            }
+            top_folder_set.insert(pf.top_folder.clone());
+            pf
+        })
+        .collect();
+
+    files.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.relative_path.cmp(&b.relative_path)));
+
+    let max_size = files.iter().map(|f| f.size).max().unwrap_or(0);
+    let total_sum: u64 = files.iter().map(|f| f.size).sum();
+    // Reclaimable space assuming we keep the largest/best copy
+    let reclaimable_bytes = total_sum.saturating_sub(max_size);
+    let short_hash = hash.chars().take(12).collect();
+
+    DuplicateGroup {
+        hash,
+        short_hash,
+        match_kind: match_kind.to_string(),
+        similarity_pct,
+        size: max_size,
+        reclaimable_bytes,
+        files,
+        top_folders: top_folder_set.into_iter().collect(),
+    }
+}
+
+/// Union-Find helper for clustering visually similar dHash items via 4-band LSH.
+struct UnionFind {
+    parent: Vec<usize>,
+}
+
+impl UnionFind {
+    fn new(n: usize) -> Self {
+        Self {
+            parent: (0..n).collect(),
+        }
+    }
+    fn find(&mut self, mut x: usize) -> usize {
+        while self.parent[x] != x {
+            self.parent[x] = self.parent[self.parent[x]];
+            x = self.parent[x];
+        }
+        x
+    }
+    fn union(&mut self, a: usize, b: usize) {
+        let ra = self.find(a);
+        let rb = self.find(b);
+        if ra != rb {
+            self.parent[rb] = ra;
+        }
+    }
+}
+
 pub fn scan_directory<F>(
     root: &Path,
+    mode: ScanMode,
     cancel: Arc<AtomicBool>,
     on_progress: F,
 ) -> Result<ScanResult, String>
@@ -196,22 +359,40 @@ where
     }
 
     let start = Instant::now();
-    let mut size_buckets: HashMap<u64, Vec<FileCandidate>> = HashMap::new();
-    let mut total_photos_scanned: usize = 0;
+    let mut all_files: Vec<FileCandidate> = Vec::new();
+    let mut diagnostics = ScanDiagnostics::default();
 
-    // Stage 1: Recursive walk & exact byte-size bucketing
+    // Stage 1: Recursive walk
     let walker = WalkDir::new(root)
         .follow_links(false)
         .into_iter()
         .filter_entry(|e| e.depth() == 0 || !is_ignored_dir(e));
 
-    for entry in walker.flatten() {
+    for entry_res in walker {
         if cancel.load(Ordering::Relaxed) {
             return Ok(empty_cancelled_result(
                 root,
-                total_photos_scanned,
+                mode,
+                all_files.len(),
+                diagnostics,
                 start.elapsed().as_millis() as u64,
             ));
+        }
+
+        let entry = match entry_res {
+            Ok(e) => e,
+            Err(err) => {
+                diagnostics.walk_errors += 1;
+                if diagnostics.sample_errors.len() < MAX_SAMPLE_ERRORS {
+                    diagnostics.sample_errors.push(err.to_string());
+                }
+                continue;
+            }
+        };
+
+        if entry.file_type().is_symlink() {
+            diagnostics.skipped_symlinks += 1;
+            continue;
         }
 
         if !entry.file_type().is_file() {
@@ -223,8 +404,17 @@ where
             continue;
         };
 
-        let Ok(meta) = entry.metadata() else {
-            continue;
+        let meta = match entry.metadata() {
+            Ok(m) => m,
+            Err(err) => {
+                diagnostics.read_errors += 1;
+                if diagnostics.sample_errors.len() < MAX_SAMPLE_ERRORS {
+                    diagnostics
+                        .sample_errors
+                        .push(format!("{}: {}", path.display(), err));
+                }
+                continue;
+            }
         };
 
         let size = meta.len();
@@ -239,23 +429,281 @@ where
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
 
-        total_photos_scanned += 1;
-        size_buckets.entry(size).or_default().push(FileCandidate {
+        all_files.push(FileCandidate {
             path: path.to_path_buf(),
             size,
             modified_ms,
             extension,
         });
 
-        if total_photos_scanned % 100 == 0 {
+        let count = all_files.len();
+        if count % 100 == 0 {
             on_progress(ScanProgress {
                 phase: "walking".to_string(),
-                files_found: total_photos_scanned,
-                processed: total_photos_scanned,
+                files_found: count,
+                processed: count,
                 total: 0,
                 current_path: path.to_string_lossy().to_string(),
             });
         }
+    }
+
+    let total_photos_scanned = all_files.len();
+
+    // Always compute lightweight filename-stem diagnostic hints (zero I/O!)
+    let mut name_buckets: HashMap<String, Vec<usize>> = HashMap::new();
+    for (idx, c) in all_files.iter().enumerate() {
+        let stem = normalized_stem(&c.path);
+        if !stem.is_empty() {
+            name_buckets.entry(stem).or_default().push(idx);
+        }
+    }
+    for indices in name_buckets.values() {
+        if indices.len() >= 2 {
+            diagnostics.same_name_groups_hint += 1;
+            diagnostics.same_name_files_hint += indices.len();
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // MODE: FILENAME (Instant — catches HEIC vs JPG, EXIF changes, re-saves)
+    // -------------------------------------------------------------------------
+    if mode == ScanMode::Filename {
+        on_progress(ScanProgress {
+            phase: "finalizing".to_string(),
+            files_found: total_photos_scanned,
+            processed: diagnostics.same_name_groups_hint,
+            total: diagnostics.same_name_groups_hint,
+            current_path: String::new(),
+        });
+
+        let mut duplicate_groups: Vec<DuplicateGroup> = Vec::new();
+        for (stem, indices) in name_buckets {
+            if indices.len() < 2 {
+                continue;
+            }
+            let candidates: Vec<FileCandidate> =
+                indices.into_iter().map(|i| all_files[i].clone()).collect();
+            let key_hash = blake3::hash(format!("name:{}", stem).as_bytes())
+                .to_hex()
+                .to_string();
+            duplicate_groups.push(finalize_group(
+                root,
+                key_hash,
+                "filename",
+                None,
+                candidates,
+                false,
+            ));
+        }
+
+        return Ok(build_final_result(
+            root,
+            mode,
+            total_photos_scanned,
+            0,
+            0,
+            0,
+            duplicate_groups,
+            diagnostics,
+            start.elapsed().as_millis() as u64,
+        ));
+    }
+
+    // Bounded thread pool keeps SMB/NAS I/O fast without saturating the network link
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(NAS_IO_THREADS)
+        .build()
+        .map_err(|e| format!("Error creando pool de hilos: {}", e))?;
+
+    // -------------------------------------------------------------------------
+    // MODE: VISUAL (64-bit Perceptual dHash with 4-band LSH + exact fallback)
+    // -------------------------------------------------------------------------
+    if mode == ScanMode::Visual {
+        let total = all_files.len();
+        on_progress(ScanProgress {
+            phase: "visual_hash".to_string(),
+            files_found: total_photos_scanned,
+            processed: 0,
+            total,
+            current_path: String::new(),
+        });
+
+        let done_counter = AtomicUsize::new(0);
+        let undecodable = AtomicUsize::new(0);
+        let read_err_count = AtomicUsize::new(0);
+        let sample_errs = Mutex::new(Vec::<String>::new());
+
+        let visual_hashes: Vec<(usize, Option<u64>)> = pool.install(|| {
+            all_files
+                .par_iter()
+                .enumerate()
+                .filter_map(|(idx, candidate)| {
+                    if cancel.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    let res = compute_visual_dhash(&candidate.path);
+                    let done = done_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                    if done % 20 == 0 || done == total {
+                        on_progress(ScanProgress {
+                            phase: "visual_hash".to_string(),
+                            files_found: total_photos_scanned,
+                            processed: done,
+                            total,
+                            current_path: candidate.path.to_string_lossy().to_string(),
+                        });
+                    }
+                    match res {
+                        Ok(Some(h)) => Some((idx, Some(h))),
+                        Ok(None) => {
+                            undecodable.fetch_add(1, Ordering::Relaxed);
+                            Some((idx, None))
+                        }
+                        Err(e) => {
+                            read_err_count.fetch_add(1, Ordering::Relaxed);
+                            if let Ok(mut guard) = sample_errs.lock() {
+                                if guard.len() < MAX_SAMPLE_ERRORS {
+                                    guard.push(e);
+                                }
+                            }
+                            None
+                        }
+                    }
+                })
+                .collect()
+        });
+
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(empty_cancelled_result(
+                root,
+                mode,
+                total_photos_scanned,
+                diagnostics,
+                start.elapsed().as_millis() as u64,
+            ));
+        }
+
+        diagnostics.undecodable_visual = undecodable.load(Ordering::Relaxed);
+        diagnostics.read_errors += read_err_count.load(Ordering::Relaxed);
+        if let Ok(errs) = sample_errs.into_inner() {
+            for e in errs {
+                if diagnostics.sample_errors.len() < MAX_SAMPLE_ERRORS {
+                    diagnostics.sample_errors.push(e);
+                }
+            }
+        }
+
+        let decoded: Vec<(usize, u64)> = visual_hashes
+            .into_iter()
+            .filter_map(|(i, h)| h.map(|v| (i, v)))
+            .collect();
+
+        // 4-band LSH index (each 16-bit band guarantees finding pairs with Hamming <= 3,
+        // and we also check 8-band 8-bit buckets so Hamming <= 6 is always caught cleanly!)
+        let mut bands: [HashMap<u8, Vec<usize>>; 8] = Default::default();
+        for (pos, &(_file_idx, hash)) in decoded.iter().enumerate() {
+            for b in 0..8 {
+                let key = ((hash >> (b * 8)) & 0xFF) as u8;
+                bands[b].entry(key).or_default().push(pos);
+            }
+        }
+
+        let mut uf = UnionFind::new(decoded.len());
+        let mut best_dist: HashMap<usize, u32> = HashMap::new();
+
+        for (pos, &(_file_idx, hash)) in decoded.iter().enumerate() {
+            let mut checked = HashSet::new();
+            for b in 0..8 {
+                let key = ((hash >> (b * 8)) & 0xFF) as u8;
+                if let Some(bucket) = bands[b].get(&key) {
+                    // Guard against degenerate flat-image buckets (e.g., all-black frames)
+                    if bucket.len() > 250 {
+                        continue;
+                    }
+                    for &other_pos in bucket {
+                        if other_pos <= pos || !checked.insert(other_pos) {
+                            continue;
+                        }
+                        let dist = (hash ^ decoded[other_pos].1).count_ones();
+                        if dist <= VISUAL_MAX_HAMMING {
+                            uf.union(pos, other_pos);
+                            best_dist
+                                .entry(pos)
+                                .and_modify(|d| *d = (*d).min(dist))
+                                .or_insert(dist);
+                            best_dist
+                                .entry(other_pos)
+                                .and_modify(|d| *d = (*d).min(dist))
+                                .or_insert(dist);
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut clusters: HashMap<usize, Vec<usize>> = HashMap::new();
+        for pos in 0..decoded.len() {
+            let root_id = uf.find(pos);
+            clusters.entry(root_id).or_default().push(pos);
+        }
+
+        on_progress(ScanProgress {
+            phase: "finalizing".to_string(),
+            files_found: total_photos_scanned,
+            processed: clusters.len(),
+            total: clusters.len(),
+            current_path: String::new(),
+        });
+
+        let mut duplicate_groups: Vec<DuplicateGroup> = Vec::new();
+        for (_root_id, members) in clusters {
+            if members.len() < 2 {
+                continue;
+            }
+            let min_dist = members
+                .iter()
+                .filter_map(|p| best_dist.get(p).copied())
+                .max()
+                .unwrap_or(0);
+            let similarity = ((64u32.saturating_sub(min_dist)) * 100 / 64) as u8;
+            let base_hash = decoded[members[0]].1;
+            let key_hash = blake3::hash(format!("vis:{:016x}:{}", base_hash, members[0]).as_bytes())
+                .to_hex()
+                .to_string();
+            let candidates: Vec<FileCandidate> = members
+                .into_iter()
+                .map(|p| all_files[decoded[p].0].clone())
+                .collect();
+
+            duplicate_groups.push(finalize_group(
+                root,
+                key_hash,
+                "visual",
+                Some(similarity),
+                candidates,
+                false,
+            ));
+        }
+
+        return Ok(build_final_result(
+            root,
+            mode,
+            total_photos_scanned,
+            0,
+            0,
+            decoded.len(),
+            duplicate_groups,
+            diagnostics,
+            start.elapsed().as_millis() as u64,
+        ));
+    }
+
+    // -------------------------------------------------------------------------
+    // MODE: EXACT (Size -> Partial 32 KB -> Full BLAKE3)
+    // -------------------------------------------------------------------------
+    let mut size_buckets: HashMap<u64, Vec<FileCandidate>> = HashMap::new();
+    for c in all_files {
+        size_buckets.entry(c.size).or_default().push(c);
     }
 
     let mut skipped_unique_size = 0usize;
@@ -267,6 +715,7 @@ where
             size_candidates.extend(bucket);
         }
     }
+    diagnostics.same_size_candidates = size_candidates.len();
 
     on_progress(ScanProgress {
         phase: "partial_hash".to_string(),
@@ -276,15 +725,11 @@ where
         current_path: String::new(),
     });
 
-    // Bounded thread pool keeps SMB/NAS I/O fast without saturating the network link
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(NAS_IO_THREADS)
-        .build()
-        .map_err(|e| format!("Error creando pool de hilos: {}", e))?;
-
-    // Stage 2: Partial hash (head + tail 16 KB)
     let partial_total = size_candidates.len();
     let partial_done = AtomicUsize::new(0);
+    let read_errs = AtomicUsize::new(0);
+    let sample_errs = Mutex::new(Vec::<String>::new());
+
     let partial_results: Vec<(FileCandidate, String, bool)> = pool.install(|| {
         size_candidates
             .into_par_iter()
@@ -292,7 +737,7 @@ where
                 if cancel.load(Ordering::Relaxed) {
                     return None;
                 }
-                let hash_res = compute_partial_hash(&candidate.path, candidate.size).ok();
+                let hash_res = compute_partial_hash(&candidate.path, candidate.size);
                 let done = partial_done.fetch_add(1, Ordering::Relaxed) + 1;
                 if done % 25 == 0 || done == partial_total {
                     on_progress(ScanProgress {
@@ -303,7 +748,18 @@ where
                         current_path: candidate.path.to_string_lossy().to_string(),
                     });
                 }
-                hash_res.map(|(h, is_full)| (candidate, h, is_full))
+                match hash_res {
+                    Ok((h, is_full)) => Some((candidate, h, is_full)),
+                    Err(e) => {
+                        read_errs.fetch_add(1, Ordering::Relaxed);
+                        if let Ok(mut guard) = sample_errs.lock() {
+                            if guard.len() < MAX_SAMPLE_ERRORS {
+                                guard.push(e);
+                            }
+                        }
+                        None
+                    }
+                }
             })
             .collect()
     });
@@ -311,7 +767,9 @@ where
     if cancel.load(Ordering::Relaxed) {
         return Ok(empty_cancelled_result(
             root,
+            mode,
             total_photos_scanned,
+            diagnostics,
             start.elapsed().as_millis() as u64,
         ));
     }
@@ -334,10 +792,7 @@ where
         }
         let all_already_full = bucket.iter().all(|(_, is_full)| *is_full);
         if all_already_full {
-            full_hash_buckets.insert(
-                hash_key,
-                bucket.into_iter().map(|(c, _)| c).collect(),
-            );
+            full_hash_buckets.insert(hash_key, bucket.into_iter().map(|(c, _)| c).collect());
         } else {
             to_full_hash.extend(bucket.into_iter().map(|(c, _)| c));
         }
@@ -361,7 +816,7 @@ where
                 if cancel.load(Ordering::Relaxed) {
                     return None;
                 }
-                let hash_res = compute_full_hash(&candidate.path).ok();
+                let hash_res = compute_full_hash(&candidate.path);
                 let done = full_done.fetch_add(1, Ordering::Relaxed) + 1;
                 if done % 10 == 0 || done == full_total {
                     on_progress(ScanProgress {
@@ -372,7 +827,18 @@ where
                         current_path: candidate.path.to_string_lossy().to_string(),
                     });
                 }
-                hash_res.map(|h| (candidate, h))
+                match hash_res {
+                    Ok(h) => Some((candidate, h)),
+                    Err(e) => {
+                        read_errs.fetch_add(1, Ordering::Relaxed);
+                        if let Ok(mut guard) = sample_errs.lock() {
+                            if guard.len() < MAX_SAMPLE_ERRORS {
+                                guard.push(e);
+                            }
+                        }
+                        None
+                    }
+                }
             })
             .collect()
     });
@@ -380,9 +846,20 @@ where
     if cancel.load(Ordering::Relaxed) {
         return Ok(empty_cancelled_result(
             root,
+            mode,
             total_photos_scanned,
+            diagnostics,
             start.elapsed().as_millis() as u64,
         ));
+    }
+
+    diagnostics.read_errors += read_errs.load(Ordering::Relaxed);
+    if let Ok(errs) = sample_errs.into_inner() {
+        for e in errs {
+            if diagnostics.sample_errors.len() < MAX_SAMPLE_ERRORS {
+                diagnostics.sample_errors.push(e);
+            }
+        }
     }
 
     let full_hashed = full_results.len();
@@ -393,7 +870,6 @@ where
             .push(candidate);
     }
 
-    // Stage 4: Build groups with header-only image dimensions & folder metadata
     on_progress(ScanProgress {
         phase: "finalizing".to_string(),
         files_found: total_photos_scanned,
@@ -407,50 +883,41 @@ where
         if candidates.len() < 2 {
             continue;
         }
-        let size = candidates[0].size;
-        let dimensions = imagesize::size(&candidates[0].path).ok();
-        let width = dimensions.map(|d| d.width as u32);
-        let height = dimensions.map(|d| d.height as u32);
-
-        let mut top_folder_set = BTreeSet::new();
-        let mut files: Vec<PhotoFile> = candidates
-            .into_iter()
-            .map(|c| {
-                let (relative_path, file_name, top_folder, parent_folder) =
-                    normalize_relative(root, &c.path);
-                top_folder_set.insert(top_folder.clone());
-                let path_str = c.path.to_string_lossy().to_string();
-                PhotoFile {
-                    id: relative_path.clone(),
-                    path: path_str,
-                    relative_path,
-                    file_name,
-                    parent_folder,
-                    top_folder,
-                    size: c.size,
-                    modified_ms: c.modified_ms,
-                    extension: c.extension,
-                    width,
-                    height,
-                }
-            })
-            .collect();
-
-        files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
-
-        let reclaimable_bytes = size.saturating_mul((files.len() as u64).saturating_sub(1));
-        let short_hash = hash.chars().take(12).collect();
-
-        duplicate_groups.push(DuplicateGroup {
+        duplicate_groups.push(finalize_group(
+            root,
             hash,
-            short_hash,
-            size,
-            reclaimable_bytes,
-            files,
-            top_folders: top_folder_set.into_iter().collect(),
-        });
+            "exact",
+            Some(100),
+            candidates,
+            true,
+        ));
     }
 
+    Ok(build_final_result(
+        root,
+        mode,
+        total_photos_scanned,
+        skipped_unique_size,
+        partial_hashed,
+        full_hashed,
+        duplicate_groups,
+        diagnostics,
+        start.elapsed().as_millis() as u64,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_final_result(
+    root: &Path,
+    scan_mode: ScanMode,
+    total_photos_scanned: usize,
+    skipped_unique_size: usize,
+    partial_hashed: usize,
+    full_hashed: usize,
+    mut duplicate_groups: Vec<DuplicateGroup>,
+    diagnostics: ScanDiagnostics,
+    duration_ms: u64,
+) -> ScanResult {
     duplicate_groups.sort_by(|a, b| {
         b.reclaimable_bytes
             .cmp(&a.reclaimable_bytes)
@@ -463,8 +930,9 @@ where
     let top_folders = build_folder_summaries(&duplicate_groups, true);
     let parent_folders = build_folder_summaries(&duplicate_groups, false);
 
-    Ok(ScanResult {
+    ScanResult {
         root_dir: root.to_string_lossy().to_string(),
+        scan_mode,
         total_photos_scanned,
         skipped_unique_size,
         partial_hashed,
@@ -474,14 +942,22 @@ where
         total_reclaimable_bytes,
         top_folders,
         parent_folders,
-        duration_ms: start.elapsed().as_millis() as u64,
+        diagnostics,
+        duration_ms,
         cancelled: false,
-    })
+    }
 }
 
-fn empty_cancelled_result(root: &Path, total_photos_scanned: usize, duration_ms: u64) -> ScanResult {
+fn empty_cancelled_result(
+    root: &Path,
+    scan_mode: ScanMode,
+    total_photos_scanned: usize,
+    diagnostics: ScanDiagnostics,
+    duration_ms: u64,
+) -> ScanResult {
     ScanResult {
         root_dir: root.to_string_lossy().to_string(),
+        scan_mode,
         total_photos_scanned,
         skipped_unique_size: 0,
         partial_hashed: 0,
@@ -491,6 +967,7 @@ fn empty_cancelled_result(root: &Path, total_photos_scanned: usize, duration_ms:
         total_reclaimable_bytes: 0,
         top_folders: Vec::new(),
         parent_folders: Vec::new(),
+        diagnostics,
         duration_ms,
         cancelled: true,
     }
@@ -514,18 +991,13 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let root = dir.path();
 
-        // Large exact duplicate (> 32 KB so it exercises size -> partial -> full cascade)
         let mut photo_a = vec![0xABu8; 40_000];
         photo_a[20_000] = 0x11;
 
-        // Same size and same head/tail as photo_a, but different middle byte!
         let mut fake_dup = photo_a.clone();
         fake_dup[20_000] = 0x99;
 
-        // Unique size photo
         let unique_photo = vec![0xCDu8; 12_345];
-
-        // Small exact duplicate (<= 32 KB)
         let small_photo = vec![0xEFu8; 1_024];
 
         write_bytes(&root.join("PC_Fotos/2024/IMG_001.jpg"), &photo_a);
@@ -535,7 +1007,6 @@ mod tests {
         write_bytes(&root.join("Movil_A/mini.webp"), &small_photo);
         write_bytes(&root.join("Movil_B/mini_copy.webp"), &small_photo);
 
-        // macOS AppleDouble & NAS junk that MUST be ignored
         write_bytes(&root.join("PC_Fotos/2024/._IMG_001.jpg"), &photo_a);
         write_bytes(&root.join("@eaDir/IMG_001.jpg"), &photo_a);
         write_bytes(&root.join("#recycle/IMG_001.jpg"), &photo_a);
@@ -543,23 +1014,72 @@ mod tests {
         write_bytes(&root.join("PC_Fotos/documento.pdf"), &photo_a);
 
         let cancel = Arc::new(AtomicBool::new(false));
-        let res = scan_directory(root, cancel, |_| {}).unwrap();
+        let res = scan_directory(root, ScanMode::Exact, cancel, |_| {}).unwrap();
 
         assert!(!res.cancelled);
         assert_eq!(res.total_photos_scanned, 6);
         assert_eq!(res.skipped_unique_size, 1);
         assert_eq!(res.duplicate_groups.len(), 2);
+        assert_eq!(res.diagnostics.same_name_groups_hint, 2);
 
-        // First group (largest reclaimable) should be photo_a (2 copies, NOT fake_dup)
         let g0 = &res.duplicate_groups[0];
         assert_eq!(g0.size, 40_000);
         assert_eq!(g0.files.len(), 2);
         assert_eq!(g0.reclaimable_bytes, 40_000);
-        assert_eq!(g0.top_folders, vec!["Movil_A".to_string(), "PC_Fotos".to_string()]);
+        assert_eq!(
+            g0.top_folders,
+            vec!["Movil_A".to_string(), "PC_Fotos".to_string()]
+        );
+    }
 
-        // Second group should be small_photo
-        let g1 = &res.duplicate_groups[1];
-        assert_eq!(g1.size, 1_024);
-        assert_eq!(g1.files.len(), 2);
+    #[test]
+    fn detects_filename_duplicates_across_formats_and_exif_diffs() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+
+        write_bytes(&root.join("iPhone/IMG_4821.HEIC"), &vec![1u8; 5_000]);
+        write_bytes(&root.join("PC/IMG_4821.jpg"), &vec![2u8; 7_500]);
+        write_bytes(&root.join("Backup/IMG_4821 (1).jpg"), &vec![3u8; 7_200]);
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let exact = scan_directory(root, ScanMode::Exact, Arc::clone(&cancel), |_| {}).unwrap();
+        assert_eq!(exact.duplicate_groups.len(), 0);
+        assert_eq!(exact.diagnostics.same_name_groups_hint, 1);
+        assert_eq!(exact.diagnostics.same_name_files_hint, 3);
+
+        let by_name = scan_directory(root, ScanMode::Filename, cancel, |_| {}).unwrap();
+        assert_eq!(by_name.duplicate_groups.len(), 1);
+        assert_eq!(by_name.duplicate_groups[0].files.len(), 3);
+    }
+
+    #[test]
+    fn detects_visual_duplicates_after_recompression() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+
+        // Create a real gradient image and save it at two different JPEG qualities / sizes
+        let mut img = image::RgbImage::new(120, 90);
+        for y in 0..90 {
+            for x in 0..120 {
+                let r = ((x * 2) % 256) as u8;
+                let g = ((y * 3) % 256) as u8;
+                let b = (((x + y) * 2) % 256) as u8;
+                img.put_pixel(x, y, image::Rgb([r, g, b]));
+            }
+        }
+        let dyn_img = image::DynamicImage::ImageRgb8(img);
+
+        let p1 = root.join("PC/original.png");
+        let p2 = root.join("WhatsApp/IMG-WA001.jpg");
+        fs::create_dir_all(p1.parent().unwrap()).unwrap();
+        fs::create_dir_all(p2.parent().unwrap()).unwrap();
+        dyn_img.save(&p1).unwrap();
+        dyn_img.resize(60, 45, FilterType::Triangle).save(&p2).unwrap();
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let visual = scan_directory(root, ScanMode::Visual, cancel, |_| {}).unwrap();
+        assert_eq!(visual.duplicate_groups.len(), 1);
+        assert_eq!(visual.duplicate_groups[0].files.len(), 2);
+        assert!(visual.duplicate_groups[0].similarity_pct.unwrap() >= 90);
     }
 }

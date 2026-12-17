@@ -3,7 +3,10 @@ import {
   AlertTriangle,
   Archive,
   CheckCircle2,
+  Eye,
+  FileText,
   HardDrive,
+  Info,
   Sparkles,
   X,
 } from "lucide-react";
@@ -35,6 +38,7 @@ import type {
   GroupSort,
   QuarantineBatch,
   QuarantineRequestItem,
+  ScanMode,
   ScanProgress,
   ScanResult,
 } from "./types";
@@ -54,7 +58,30 @@ interface ToastMessage {
 }
 
 export default function App() {
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("photodedup-theme") !== "light";
+    } catch {
+      return true;
+    }
+  });
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (darkMode) {
+      root.classList.add("dark");
+    } else {
+      root.classList.remove("dark");
+    }
+    try {
+      localStorage.setItem("photodedup-theme", darkMode ? "dark" : "light");
+    } catch {
+      // ignore storage errors
+    }
+  }, [darkMode]);
+
   const [rootDir, setRootDir] = useState<string | null>(null);
+  const [scanMode, setScanMode] = useState<ScanMode>("exact");
   const [scanning, setScanning] = useState(false);
   const [progress, setProgress] = useState<ScanProgress | null>(null);
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
@@ -101,8 +128,10 @@ export default function App() {
   }, []);
 
   const runScan = useCallback(
-    async (dir: string) => {
+    async (dir: string, modeOverride?: ScanMode) => {
+      const effectiveMode = modeOverride ?? scanMode;
       setRootDir(dir);
+      setScanMode(effectiveMode);
       setScanning(true);
       setProgress(null);
       setMarkedIds(new Set());
@@ -111,7 +140,7 @@ export default function App() {
       setSearchQuery("");
 
       try {
-        const res = await startScan(dir, (p) => setProgress(p));
+        const res = await startScan(dir, effectiveMode, (p) => setProgress(p));
         if (res.cancelled) {
           showToast("error", "Escaneo detenido por el usuario.");
           setScanning(false);
@@ -123,21 +152,25 @@ export default function App() {
         setSelectedGroupHash(res.duplicateGroups[0]?.hash ?? null);
         await refreshBatches(dir);
       } catch (err) {
-        showToast(
-          "error",
-          err instanceof Error ? err.message : String(err)
-        );
+        showToast("error", err instanceof Error ? err.message : String(err));
       } finally {
         setScanning(false);
       }
     },
-    [refreshBatches, showToast]
+    [refreshBatches, scanMode, showToast]
   );
 
   const handlePickFolder = async () => {
     const dir = await pickFolderDialog();
     if (dir) {
-      await runScan(dir);
+      await runScan(dir, scanMode);
+    }
+  };
+
+  const handleModeChange = (nextMode: ScanMode) => {
+    setScanMode(nextMode);
+    if (rootDir && !scanning) {
+      void runScan(rootDir, nextMode);
     }
   };
 
@@ -145,7 +178,6 @@ export default function App() {
     await cancelActiveScan();
   };
 
-  // Ordered folder summaries according to active scope
   const orderedFolders = useMemo(() => {
     if (!scanResult) return [];
     const source =
@@ -253,7 +285,6 @@ export default function App() {
     return found ?? filteredGroups[0] ?? null;
   }, [scanResult, selectedGroupHash, filteredGroups]);
 
-  // Handlers for folder priority & mass selection
   const handleMoveFolder = (index: number, direction: -1 | 1) => {
     const target = index + direction;
     const list = orderedFolders.map((f) => f.folder);
@@ -308,12 +339,16 @@ export default function App() {
     );
   };
 
-  const handleQuickRule = (rule: "oldest" | "newest" | "shortest_path") => {
+  const handleQuickRule = (
+    rule: "oldest" | "newest" | "shortest_path" | "largest"
+  ) => {
     if (!scanResult) return;
     const next = selectByQuickRule(scanResult.duplicateGroups, rule);
     setMarkedIds(next);
     const label =
-      rule === "oldest"
+      rule === "largest"
+        ? "la de mayor resolución y tamaño"
+        : rule === "oldest"
         ? "la versión más antigua"
         : rule === "newest"
         ? "la versión más reciente"
@@ -347,7 +382,6 @@ export default function App() {
     });
   };
 
-  // Folder breakdown for confirm modal
   const selectedBreakdown = useMemo(() => {
     if (!scanResult) return [];
     const map = new Map<string, { count: number; bytes: number }>();
@@ -390,7 +424,7 @@ export default function App() {
         "success",
         `${res.batch.fileCount} fotos movidas a cuarentena (${formatBytes(res.batch.totalBytes)} liberados).`
       );
-      await runScan(rootDir);
+      await runScan(rootDir, scanMode);
     } catch (err) {
       showToast("error", err instanceof Error ? err.message : String(err));
     } finally {
@@ -408,7 +442,7 @@ export default function App() {
       );
       if (rootDir) {
         await refreshBatches(rootDir);
-        await runScan(rootDir);
+        await runScan(rootDir, scanMode);
       }
     } catch (err) {
       showToast("error", err instanceof Error ? err.message : String(err));
@@ -433,15 +467,20 @@ export default function App() {
   };
 
   const hasUnsafeSelection = selectionStats.unsafeGroupHashes.size > 0;
+  const diag = scanResult?.diagnostics;
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-[#F6F5F2] text-stone-900">
+    <div className="flex h-screen flex-col overflow-hidden bg-[#F6F5F2] text-stone-900 dark:bg-[#0D0D0F] dark:text-zinc-100">
       <TopBar
         rootDir={rootDir}
+        scanMode={scanMode}
+        onScanModeChange={handleModeChange}
         scanning={scanning}
         quarantineCount={quarantineBatches.length}
+        darkMode={darkMode}
+        onToggleDarkMode={() => setDarkMode((d) => !d)}
         onPickFolder={handlePickFolder}
-        onRescan={() => rootDir && runScan(rootDir)}
+        onRescan={() => rootDir && runScan(rootDir, scanMode)}
         onCancelScan={handleCancelScan}
         onOpenQuarantineHistory={() => setHistoryOpen(true)}
       />
@@ -452,20 +491,20 @@ export default function App() {
           role="status"
           className={`fixed right-5 top-16 z-40 flex max-w-md items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs font-medium shadow-lg ${
             toast.kind === "success"
-              ? "border-emerald-200 bg-white text-stone-800"
-              : "border-rose-200 bg-rose-50 text-rose-900"
+              ? "border-emerald-200 bg-white text-stone-800 dark:border-emerald-500/30 dark:bg-[#1B1B1F] dark:text-zinc-100"
+              : "border-rose-200 bg-rose-50 text-rose-900 dark:border-rose-500/30 dark:bg-rose-950/90 dark:text-rose-200"
           }`}
         >
           {toast.kind === "success" ? (
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
           ) : (
-            <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600" />
+            <AlertTriangle className="h-4 w-4 shrink-0 text-rose-500" />
           )}
           <span className="flex-1">{toast.text}</span>
           <button
             type="button"
             onClick={() => setToast(null)}
-            className="text-stone-400 hover:text-stone-700"
+            className="text-stone-400 hover:text-stone-700 dark:text-zinc-500 dark:hover:text-zinc-200"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -480,72 +519,203 @@ export default function App() {
           onCancel={handleCancelScan}
         />
       ) : !scanResult ? (
-        <EmptyWelcome onPickFolder={handlePickFolder} />
+        <EmptyWelcome
+          scanMode={scanMode}
+          onScanModeChange={setScanMode}
+          onPickFolder={handlePickFolder}
+        />
       ) : scanResult.duplicateGroups.length === 0 ? (
-        <main className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-          <div className="max-w-md rounded-2xl border border-stone-200 bg-white p-8 shadow-xs">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-600">
-              <CheckCircle2 className="h-6 w-6" />
+        <main className="flex flex-1 flex-col items-center justify-center overflow-y-auto p-6">
+          <div className="w-full max-w-xl rounded-2xl border border-stone-200 bg-white p-7 shadow-xs dark:border-zinc-800 dark:bg-[#141417]">
+            <div className="flex items-start gap-4">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400">
+                <CheckCircle2 className="h-6 w-6" />
+              </div>
+              <div>
+                <h2 className="text-lg font-semibold text-stone-900 dark:text-zinc-100">
+                  {scanResult.scanMode === "exact"
+                    ? "No se encontraron duplicados exactos (bit a bit)"
+                    : scanResult.scanMode === "filename"
+                    ? "No se encontraron fotos con el mismo nombre base"
+                    : "No se encontraron duplicados visuales"}
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-stone-500 dark:text-zinc-400">
+                  Se revisaron{" "}
+                  <strong className="text-stone-800 dark:text-zinc-200">
+                    {scanResult.totalPhotosScanned.toLocaleString("es-ES")} fotos
+                  </strong>{" "}
+                  en {formatDuration(scanResult.durationMs)}.
+                </p>
+              </div>
             </div>
-            <h2 className="mt-4 text-lg font-semibold text-stone-900">
-              ¡Biblioteca sin duplicados exactos!
-            </h2>
-            <p className="mt-1.5 text-xs leading-relaxed text-stone-500">
-              Se revisaron{" "}
-              <strong>
-                {scanResult.totalPhotosScanned.toLocaleString("es-ES")} fotos
-              </strong>{" "}
-              en {formatDuration(scanResult.durationMs)} y no hay copias repetidas
-              en esta carpeta.
-            </p>
-            <button
-              type="button"
-              onClick={handlePickFolder}
-              className="mt-5 rounded-lg bg-stone-900 px-4 py-2 text-xs font-medium text-white hover:bg-stone-800"
-            >
-              Elegir otra carpeta
-            </button>
+
+            {/* Diagnostic Breakdown */}
+            {diag && (
+              <div className="mt-5 grid grid-cols-3 gap-2.5 rounded-xl border border-stone-200/80 bg-stone-50/70 p-3.5 text-center dark:border-zinc-800 dark:bg-[#1B1B1F]">
+                <div>
+                  <p className="text-[10px] uppercase tracking-wider text-stone-400 dark:text-zinc-500">
+                    Mismo tamaño exacto
+                  </p>
+                  <p className="mt-0.5 text-sm font-semibold text-stone-900 dark:text-zinc-100 tabular-nums">
+                    {diag.sameSizeCandidates.toLocaleString("es-ES")}
+                  </p>
+                </div>
+                <div className="border-x border-stone-200 dark:border-zinc-800">
+                  <p className="text-[10px] uppercase tracking-wider text-stone-400 dark:text-zinc-500">
+                    Mismo nombre base
+                  </p>
+                  <p className="mt-0.5 text-sm font-semibold text-amber-600 dark:text-amber-400 tabular-nums">
+                    {diag.sameNameGroupsHint.toLocaleString("es-ES")} grupos
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[10px] uppercase tracking-wider text-stone-400 dark:text-zinc-500">
+                    Errores lectura/red
+                  </p>
+                  <p
+                    className={`mt-0.5 text-sm font-semibold tabular-nums ${
+                      diag.readErrors + diag.walkErrors > 0
+                        ? "text-rose-600 dark:text-rose-400"
+                        : "text-stone-900 dark:text-zinc-100"
+                    }`}
+                  >
+                    {(diag.readErrors + diag.walkErrors).toLocaleString("es-ES")}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {/* Why duplicates might not match bit-for-bit + 1-click switch */}
+            {scanResult.scanMode === "exact" && (
+              <div className="mt-4 rounded-xl border border-amber-300/80 bg-amber-50/70 p-4 dark:border-amber-500/30 dark:bg-amber-500/10">
+                <div className="flex items-start gap-2.5">
+                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <div className="space-y-2 text-xs leading-relaxed text-amber-950 dark:text-amber-200">
+                    {diag && diag.sameNameGroupsHint > 0 ? (
+                      <p>
+                        <strong>¡Pista detectada!</strong> Hay{" "}
+                        <strong>
+                          {diag.sameNameGroupsHint.toLocaleString("es-ES")} grupos (
+                          {diag.sameNameFilesHint.toLocaleString("es-ES")} fotos)
+                        </strong>{" "}
+                        con el <strong>mismo nombre base</strong> pero distinto peso
+                        en bytes. Esto pasa constantemente al copiar fotos entre
+                        iPhone/Android/PC (conversión HEIC ↔ JPG, cambios en metadatos
+                        EXIF o recompresión de apps).
+                      </p>
+                    ) : (
+                      <p>
+                        Si sabes que hay fotos repetidas, lo más probable es que
+                        hayan cambiado de tamaño o formato entre dispositivos
+                        (WhatsApp, iCloud/Google Fotos, HEIC ↔ JPG o metadatos EXIF
+                        modificados). Prueba con el modo <strong>Visual (dHash)</strong>{" "}
+                        o <strong>Mismo nombre</strong>:
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {diag && diag.sameNameGroupsHint > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => rootDir && runScan(rootDir, "filename")}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400"
+                        >
+                          <FileText className="h-3.5 w-3.5" />
+                          Ver {diag.sameNameGroupsHint} grupos por nombre (rápido)
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => rootDir && runScan(rootDir, "visual")}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/80 bg-white px-3 py-1.5 text-xs font-semibold text-amber-950 transition hover:bg-amber-100 dark:border-amber-500/40 dark:bg-[#1B1B1F] dark:text-amber-300 dark:hover:bg-amber-500/20"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        Buscar duplicados visuales (dHash)
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Surface any real read/walk errors if they happened */}
+            {diag && diag.sampleErrors.length > 0 && (
+              <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50/70 p-3 text-xs text-rose-900 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
+                <p className="font-semibold">
+                  Algunos archivos/carpetas no se pudieron leer:
+                </p>
+                <ul className="mt-1.5 max-h-28 overflow-y-auto space-y-1 font-mono-path text-[11px] opacity-90">
+                  {diag.sampleErrors.map((err, i) => (
+                    <li key={i} className="truncate">
+                      {err}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={handlePickFolder}
+                className="rounded-lg border border-stone-200 bg-white px-4 py-2 text-xs font-medium text-stone-700 hover:bg-stone-50 dark:border-zinc-700 dark:bg-[#1B1B1F] dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                Elegir otra carpeta
+              </button>
+            </div>
           </div>
         </main>
       ) : (
         <>
           {/* Compact Scan Summary Strip */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-200/80 bg-stone-50/90 px-4 py-2 text-xs text-stone-600">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-200/80 bg-stone-50/90 px-4 py-2 text-xs text-stone-600 dark:border-zinc-800/80 dark:bg-[#111114] dark:text-zinc-400">
             <div className="flex flex-wrap items-center gap-4 tabular-nums">
               <span>
-                <strong className="font-semibold text-stone-900">
+                <strong className="font-semibold text-stone-900 dark:text-zinc-100">
                   {scanResult.totalPhotosScanned.toLocaleString("es-ES")}
                 </strong>{" "}
                 fotos analizadas
               </span>
-              <span className="text-stone-300">|</span>
+              <span className="text-stone-300 dark:text-zinc-700">|</span>
               <span>
-                <strong className="font-semibold text-stone-900">
+                <strong className="font-semibold text-stone-900 dark:text-zinc-100">
                   {scanResult.duplicateGroups.length.toLocaleString("es-ES")}
                 </strong>{" "}
-                grupos duplicados ({scanResult.totalDuplicateFiles} archivos)
+                grupos ({scanResult.totalDuplicateFiles} archivos)
               </span>
-              <span className="text-stone-300">|</span>
+              <span className="text-stone-300 dark:text-zinc-700">|</span>
               <span className="inline-flex items-center gap-1.5">
-                <HardDrive className="h-3.5 w-3.5 text-amber-600" />
-                <strong className="font-semibold text-amber-800">
+                <HardDrive className="h-3.5 w-3.5 text-amber-500" />
+                <strong className="font-semibold text-amber-700 dark:text-amber-400">
                   {formatBytes(scanResult.totalReclaimableBytes)}
                 </strong>{" "}
                 recuperables
               </span>
             </div>
 
-            <div className="flex items-center gap-3 text-[11px] text-stone-500 tabular-nums">
-              <span>
-                {scanResult.totalPhotosScanned > 0
-                  ? Math.round(
-                      (scanResult.skippedUniqueSize /
-                        scanResult.totalPhotosScanned) *
-                        100
-                    )
-                  : 0}
-                % omitidas sin leer por tamaño único
-              </span>
+            <div className="flex items-center gap-3 text-[11px] text-stone-500 dark:text-zinc-400 tabular-nums">
+              {scanResult.scanMode === "exact" && (
+                <span>
+                  {scanResult.totalPhotosScanned > 0
+                    ? Math.round(
+                        (scanResult.skippedUniqueSize /
+                          scanResult.totalPhotosScanned) *
+                          100
+                      )
+                    : 0}
+                  % omitidas por tamaño único
+                </span>
+              )}
+              {diag && diag.undecodableVisual > 0 && scanResult.scanMode === "visual" && (
+                <span>
+                  {diag.undecodableVisual} formatos no decodificables (HEIC/RAW)
+                </span>
+              )}
+              {diag && diag.readErrors + diag.walkErrors > 0 && (
+                <span className="text-rose-500">
+                  {diag.readErrors + diag.walkErrors} errores lectura
+                </span>
+              )}
               <span>·</span>
               <span>{formatDuration(scanResult.durationMs)}</span>
             </div>
@@ -611,29 +781,29 @@ export default function App() {
           </main>
 
           {/* Sticky Bottom Action Bar */}
-          <footer className="flex h-14 shrink-0 items-center justify-between gap-4 border-t border-stone-200/90 bg-white px-5 shadow-[0_-2px_10px_rgba(0,0,0,0.03)]">
+          <footer className="flex h-14 shrink-0 items-center justify-between gap-4 border-t border-stone-200/90 bg-white px-5 shadow-[0_-2px_10px_rgba(0,0,0,0.03)] dark:border-zinc-800/90 dark:bg-[#141417]">
             <div className="flex items-center gap-3 text-xs">
               {selectionStats.selectedCount === 0 ? (
-                <span className="flex items-center gap-2 text-stone-500">
-                  <Sparkles className="h-4 w-4 text-amber-600" />
+                <span className="flex items-center gap-2 text-stone-500 dark:text-zinc-400">
+                  <Sparkles className="h-4 w-4 text-amber-500" />
                   Usa el panel izquierdo para aplicar tu prioridad de carpetas en un
                   clic, o marca copias manualmente.
                 </span>
               ) : (
                 <div className="flex items-center gap-3 tabular-nums">
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100/90 px-2.5 py-1 font-semibold text-amber-950">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100/90 px-2.5 py-1 font-semibold text-amber-950 dark:bg-amber-500/20 dark:text-amber-300">
                     {selectionStats.selectedCount} archivo
                     {selectionStats.selectedCount === 1 ? "" : "s"} seleccionado
                     {selectionStats.selectedCount === 1 ? "" : "s"}
                   </span>
-                  <span className="text-stone-600">
+                  <span className="text-stone-600 dark:text-zinc-400">
                     Espacio a liberar:{" "}
-                    <strong className="font-semibold text-stone-900">
+                    <strong className="font-semibold text-stone-900 dark:text-zinc-100">
                       {formatBytes(selectionStats.selectedBytes)}
                     </strong>
                   </span>
                   {hasUnsafeSelection && (
-                    <span className="inline-flex items-center gap-1 text-rose-700 font-medium">
+                    <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 font-medium">
                       <AlertTriangle className="h-3.5 w-3.5" />
                       {selectionStats.unsafeGroupHashes.size} grupo
                       {selectionStats.unsafeGroupHashes.size === 1 ? "" : "s"} sin
@@ -649,7 +819,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setMarkedIds(new Set())}
-                  className="rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-medium text-stone-600 hover:bg-stone-50"
+                  className="rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-medium text-stone-600 hover:bg-stone-50 dark:border-zinc-700 dark:bg-[#1B1B1F] dark:text-zinc-300 dark:hover:bg-zinc-800"
                 >
                   Deseleccionar
                 </button>
@@ -659,9 +829,9 @@ export default function App() {
                 type="button"
                 disabled={selectionStats.selectedCount === 0 || hasUnsafeSelection}
                 onClick={() => setConfirmOpen(true)}
-                className="inline-flex items-center gap-2 rounded-xl bg-stone-900 px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-stone-800 disabled:cursor-not-allowed disabled:opacity-40"
+                className="inline-flex items-center gap-2 rounded-xl bg-stone-900 px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-stone-800 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-amber-500 dark:text-zinc-950 dark:hover:bg-amber-400"
               >
-                <Archive className="h-3.5 w-3.5 text-amber-400" />
+                <Archive className="h-3.5 w-3.5 text-amber-400 dark:text-zinc-950" />
                 Mover a cuarentena ({selectionStats.selectedCount})
               </button>
             </div>

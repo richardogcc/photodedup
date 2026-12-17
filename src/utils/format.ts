@@ -49,14 +49,14 @@ export function formatDuration(ms: number): string {
 }
 
 const FOLDER_BADGE_PALETTE = [
-  "bg-sky-50 text-sky-800 border-sky-200/80",
-  "bg-amber-50 text-amber-900 border-amber-200/80",
-  "bg-emerald-50 text-emerald-800 border-emerald-200/80",
-  "bg-orange-50 text-orange-800 border-orange-200/80",
-  "bg-teal-50 text-teal-800 border-teal-200/80",
-  "bg-stone-100 text-stone-800 border-stone-300/80",
-  "bg-cyan-50 text-cyan-800 border-cyan-200/80",
-  "bg-lime-50 text-lime-800 border-lime-200/80",
+  "bg-sky-50 text-sky-800 border-sky-200/80 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/30",
+  "bg-amber-50 text-amber-900 border-amber-200/80 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30",
+  "bg-emerald-50 text-emerald-800 border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30",
+  "bg-orange-50 text-orange-800 border-orange-200/80 dark:bg-orange-500/15 dark:text-orange-300 dark:border-orange-500/30",
+  "bg-teal-50 text-teal-800 border-teal-200/80 dark:bg-teal-500/15 dark:text-teal-300 dark:border-teal-500/30",
+  "bg-stone-100 text-stone-800 border-stone-300/80 dark:bg-zinc-800 dark:text-zinc-200 dark:border-zinc-700",
+  "bg-cyan-50 text-cyan-800 border-cyan-200/80 dark:bg-cyan-500/15 dark:text-cyan-300 dark:border-cyan-500/30",
+  "bg-lime-50 text-lime-800 border-lime-200/80 dark:bg-lime-500/15 dark:text-lime-300 dark:border-lime-500/30",
 ];
 
 export function folderBadgeClass(folderName: string): string {

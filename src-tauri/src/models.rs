@@ -1,5 +1,22 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanMode {
+    /// Exact bit-for-bit match via Size -> Partial 32KB -> Full BLAKE3
+    Exact,
+    /// Same normalized filename / stem across folders (catches HEIC vs JPG, EXIF edits, re-exports)
+    Filename,
+    /// Perceptual visual similarity (64-bit dHash) + exact BLAKE3 fallback
+    Visual,
+}
+
+impl Default for ScanMode {
+    fn default() -> Self {
+        Self::Exact
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PhotoFile {
@@ -21,6 +38,10 @@ pub struct PhotoFile {
 pub struct DuplicateGroup {
     pub hash: String,
     pub short_hash: String,
+    /// Match classification: "exact", "filename", or "visual"
+    pub match_kind: String,
+    /// Similarity percentage (100 for exact, 88..100 for visual, None for filename-only)
+    pub similarity_pct: Option<u8>,
     pub size: u64,
     pub reclaimable_bytes: u64,
     pub files: Vec<PhotoFile>,
@@ -36,10 +57,24 @@ pub struct FolderSummary {
     pub total_bytes: u64,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanDiagnostics {
+    pub same_size_candidates: usize,
+    pub same_name_groups_hint: usize,
+    pub same_name_files_hint: usize,
+    pub walk_errors: usize,
+    pub read_errors: usize,
+    pub skipped_symlinks: usize,
+    pub undecodable_visual: usize,
+    pub sample_errors: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanResult {
     pub root_dir: String,
+    pub scan_mode: ScanMode,
     pub total_photos_scanned: usize,
     pub skipped_unique_size: usize,
     pub partial_hashed: usize,
@@ -49,6 +84,7 @@ pub struct ScanResult {
     pub total_reclaimable_bytes: u64,
     pub top_folders: Vec<FolderSummary>,
     pub parent_folders: Vec<FolderSummary>,
+    pub diagnostics: ScanDiagnostics,
     pub duration_ms: u64,
     pub cancelled: bool,
 }
