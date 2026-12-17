@@ -2619,6 +2619,19 @@ dependencies = [
 name = "photodedup"
 version = "0.1.0"
 dependencies = [
+ "photodedup-core",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-opener",
+]
+
+[[package]]
+name = "photodedup-core"
+version = "0.1.0"
+dependencies = [
  "base64 0.22.1",
  "blake3",
  "chrono",
@@ -2629,12 +2642,6 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-opener",
- "tempfile",
- "thiserror 2.0.21",
 ]
 
 [[package]]

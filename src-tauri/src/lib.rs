@@ -1,20 +1,14 @@
-mod cache;
-mod exif_thumb;
-mod models;
-mod quarantine;
-mod scanner;
-mod thumbnails;
-
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_opener::OpenerExt;
-
-use crate::models::{
+use photodedup_core::cache::ScanCache;
+use photodedup_core::models::{
     QuarantineBatch, QuarantineRequestItem, QuarantineResult, RestoreResult, ScanMode, ScanResult,
 };
+use photodedup_core::{quarantine, scanner, thumbnails};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_opener::OpenerExt;
 
 struct ScanControl {
     cancel_flag: Arc<AtomicBool>,
@@ -59,7 +53,7 @@ async fn clear_scan_cache(app: AppHandle) -> Result<usize, String> {
     let Some(cache_path) = resolve_cache_db_path(&app) else {
         return Ok(0);
     };
-    tauri::async_runtime::spawn_blocking(move || cache::ScanCache::clear_all(&cache_path))
+    tauri::async_runtime::spawn_blocking(move || ScanCache::clear_all(&cache_path))
         .await
         .map_err(|e| format!("Error limpiando caché: {}", e))?
 }

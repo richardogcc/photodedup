@@ -11,10 +11,11 @@ import {
   Square,
   Sun,
 } from "lucide-react";
-import { isTauriRuntime } from "../api/backend";
+import type { RuntimeMode } from "../api/backend";
 import type { ScanMode } from "../types";
 
 interface TopBarProps {
+  runtimeMode: RuntimeMode;
   rootDir: string | null;
   scanMode: ScanMode;
   onScanModeChange: (mode: ScanMode) => void;
@@ -56,6 +57,7 @@ const MODE_OPTIONS: Array<{
 ];
 
 export function TopBar({
+  runtimeMode,
   rootDir,
   scanMode,
   onScanModeChange,
@@ -69,8 +71,6 @@ export function TopBar({
   onCancelScan,
   onOpenQuarantineHistory,
 }: TopBarProps) {
-  const isDemo = !isTauriRuntime();
-
   return (
     <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-stone-200/90 bg-white/95 px-4 backdrop-blur-md dark:border-zinc-800/90 dark:bg-[#141417]/95">
       {/* Brand */}
@@ -83,7 +83,12 @@ export function TopBar({
             <h1 className="text-sm font-semibold tracking-tight text-stone-900 dark:text-zinc-100">
               PhotoDedup
             </h1>
-            {isDemo && (
+            {runtimeMode === "server" && (
+              <span className="rounded-md border border-emerald-300/80 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300">
+                Docker NAS
+              </span>
+            )}
+            {runtimeMode === "demo" && (
               <span className="rounded-md border border-amber-300/80 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300">
                 Vista previa
               </span>

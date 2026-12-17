@@ -1,0 +1,19 @@
+[package]
+name = "photodedup-server"
+version = "0.1.0"
+edition = "2021"
+description = "Lightweight Docker/NAS HTTP server for PhotoDedup"
+
+[dependencies]
+photodedup-core = { path = "../crates/photodedup-core" }
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
+tower-http = { version = "0.6", features = ["fs", "cors"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = "s"
+strip = true

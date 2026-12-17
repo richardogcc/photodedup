@@ -9,12 +9,97 @@ import type {
   ScanResult,
 } from "../types";
 
+export type RuntimeMode = "tauri" | "server" | "demo";
+
+export interface RuntimeInfo {
+  mode: RuntimeMode;
+  defaultRoot: string | null;
+}
+
+export interface ServerBrowseResult {
+  root: string;
+  current: string;
+  parent: string | null;
+  dirs: Array<{ name: string; path: string }>;
+}
+
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+let detectedRuntime: RuntimeInfo = {
+  mode: isTauriRuntime() ? "tauri" : "demo",
+  defaultRoot: null,
+};
+
+export function getRuntimeInfo(): RuntimeInfo {
+  return detectedRuntime;
+}
+
+/**
+ * Probes `/api/health` once at startup when not inside Tauri so the same built bundle
+ * seamlessly runs as a native Desktop App (Tauri), Docker NAS Web App (Axum), or Demo Preview.
+ */
+export async function detectRuntime(): Promise<RuntimeInfo> {
+  if (isTauriRuntime()) {
+    detectedRuntime = { mode: "tauri", defaultRoot: null };
+    return detectedRuntime;
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1500);
+    const res = await fetch("/api/health", { signal: controller.signal });
+    clearTimeout(timer);
+    if (res.ok) {
+      const data = (await res.json()) as {
+        ok?: boolean;
+        mode?: string;
+        defaultRoot?: string;
+      };
+      if (data.ok && data.mode === "docker") {
+        detectedRuntime = {
+          mode: "server",
+          defaultRoot: data.defaultRoot ?? "/photos",
+        };
+        return detectedRuntime;
+      }
+    }
+  } catch {
+    // Not served by Docker backend -> fall back to demo mode
+  }
+
+  detectedRuntime = { mode: "demo", defaultRoot: null };
+  return detectedRuntime;
+}
+
+async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...(init?.headers ?? {}),
+    },
+  });
+  const text = await res.text();
+  let parsed: unknown = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = null;
+  }
+  if (!res.ok) {
+    const errMsg =
+      parsed && typeof parsed === "object" && "error" in parsed
+        ? String((parsed as { error: unknown }).error)
+        : text || `HTTP ${res.status}`;
+    throw new Error(errMsg);
+  }
+  return parsed as T;
+}
+
 // ---------------------------------------------------------------------------
-// Realistic browser demo dataset (only used when running outside Tauri)
+// Realistic browser demo dataset (only used when running outside Tauri & Docker)
 // ---------------------------------------------------------------------------
 function makeSvgPhoto(title: string, c1: string, c2: string, accent: string, tag: string): string {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="560" viewBox="0 0 800 560">
@@ -39,9 +124,7 @@ const DEMO_THUMBS: Record<string, string> = {
   "9f2a4c8e1b0d": makeSvgPhoto("Atardecer en Menorca", "#e07a5f", "#3d405b", "#f2cc8f", "4032 × 3024"),
   "4b81d3f09e7a": makeSvgPhoto("Cumpleaños en familia", "#457b9d", "#1d3557", "#a8dadc", "4000 × 3000"),
   "c3e910a77f22": makeSvgPhoto("Ruta Picos de Europa", "#52796f", "#2f3e46", "#cad2c5", "6000 × 4000"),
-  "7a54e1b28c90": makeSvgPhoto("Cena en Madrid", "#9b2226", "#370617", "#ee9b00", "3024 × 4032"),
   "d1208b6f4e11": makeSvgPhoto("Playa de Bolonia", "#0077b6", "#023e8a", "#90e0ef", "4032 × 3024"),
-  "e61c92a40b55": makeSvgPhoto("Gato en el sofá", "#bc6c25", "#606c38", "#fefae0", "3000 × 4000"),
 };
 
 let demoBatches: QuarantineBatch[] = [];
@@ -191,20 +274,28 @@ function buildDemoScanResult(mode: ScanMode): ScanResult {
 }
 
 // ---------------------------------------------------------------------------
-// Public API (transparently bridges Tauri v2 commands or Demo fallback)
+// Public API (transparently bridges Tauri v2, Docker HTTP API, or Demo fallback)
 // ---------------------------------------------------------------------------
 
+export async function browseServerDirs(path?: string): Promise<ServerBrowseResult> {
+  const qs = path ? `?path=${encodeURIComponent(path)}` : "";
+  return apiJson<ServerBrowseResult>(`/api/dirs${qs}`);
+}
+
 export async function pickFolderDialog(): Promise<string | null> {
-  if (!isTauriRuntime()) {
-    return "/Volumes/personal_folder/Photos";
+  if (detectedRuntime.mode === "tauri") {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const selected = await open({
+      directory: true,
+      multiple: false,
+      title: "Selecciona la carpeta raíz de fotos (NAS o local)",
+    });
+    return typeof selected === "string" ? selected : null;
   }
-  const { open } = await import("@tauri-apps/plugin-dialog");
-  const selected = await open({
-    directory: true,
-    multiple: false,
-    title: "Selecciona la carpeta raíz de fotos (NAS o local)",
-  });
-  return typeof selected === "string" ? selected : null;
+  if (detectedRuntime.mode === "server") {
+    return detectedRuntime.defaultRoot ?? "/photos";
+  }
+  return "/Volumes/personal_folder/Photos";
 }
 
 export async function startScan(
@@ -212,42 +303,77 @@ export async function startScan(
   scanMode: ScanMode,
   onProgress: (progress: ScanProgress) => void
 ): Promise<ScanResult> {
-  if (!isTauriRuntime()) {
-    const phases: ScanProgress[] =
-      scanMode === "visual"
-        ? [
-            { phase: "walking", filesFound: 5400, processed: 5400, total: 0, currentPath: `${rootDir}/PC_Camara/2025` },
-            { phase: "visual_hash", filesFound: 11255, processed: 11255, total: 11255, currentPath: `${rootDir}/iPhone_15_Pro/DCIM` },
-          ]
-        : [
-            { phase: "walking", filesFound: 5400, processed: 5400, total: 0, currentPath: `${rootDir}/PC_Camara/2025` },
-            { phase: "partial_hash", filesFound: 11255, processed: 122, total: 122, currentPath: `${rootDir}/iPhone_15_Pro/DCIM` },
-            { phase: "full_hash", filesFound: 11255, processed: 14, total: 14, currentPath: `${rootDir}/Backup_WhatsApp/Sent` },
-          ];
-    for (const p of phases) {
-      onProgress(p);
-      await new Promise((r) => setTimeout(r, 150));
+  if (detectedRuntime.mode === "tauri") {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const { listen } = await import("@tauri-apps/api/event");
+    const unlisten = await listen<ScanProgress>("scan-progress", (event) => {
+      onProgress(event.payload);
+    });
+    try {
+      return await invoke<ScanResult>("scan_directory", { rootDir, scanMode });
+    } finally {
+      unlisten();
     }
-    return buildDemoScanResult(scanMode);
   }
 
-  const { invoke } = await import("@tauri-apps/api/core");
-  const { listen } = await import("@tauri-apps/api/event");
-  const unlisten = await listen<ScanProgress>("scan-progress", (event) => {
-    onProgress(event.payload);
-  });
+  if (detectedRuntime.mode === "server") {
+    await apiJson("/api/scan", {
+      method: "POST",
+      body: JSON.stringify({ rootDir, scanMode }),
+    });
 
-  try {
-    return await invoke<ScanResult>("scan_directory", { rootDir, scanMode });
-  } finally {
-    unlisten();
+    while (true) {
+      await new Promise((r) => setTimeout(r, 250));
+      const status = await apiJson<{
+        running: boolean;
+        progress: ScanProgress | null;
+        result: ScanResult | null;
+        error: string | null;
+      }>("/api/scan/status");
+
+      if (status.progress) {
+        onProgress(status.progress);
+      }
+      if (!status.running) {
+        if (status.error) {
+          throw new Error(status.error);
+        }
+        if (status.result) {
+          return status.result;
+        }
+        throw new Error("El escaneo finalizó sin resultados.");
+      }
+    }
   }
+
+  // Demo mode
+  const phases: ScanProgress[] =
+    scanMode === "visual"
+      ? [
+          { phase: "walking", filesFound: 5400, processed: 5400, total: 0, currentPath: `${rootDir}/PC_Camara/2025` },
+          { phase: "visual_hash", filesFound: 11255, processed: 11255, total: 11255, currentPath: `${rootDir}/iPhone_15_Pro/DCIM` },
+        ]
+      : [
+          { phase: "walking", filesFound: 5400, processed: 5400, total: 0, currentPath: `${rootDir}/PC_Camara/2025` },
+          { phase: "partial_hash", filesFound: 11255, processed: 122, total: 122, currentPath: `${rootDir}/iPhone_15_Pro/DCIM` },
+          { phase: "full_hash", filesFound: 11255, processed: 14, total: 14, currentPath: `${rootDir}/Backup_WhatsApp/Sent` },
+        ];
+  for (const p of phases) {
+    onProgress(p);
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  return buildDemoScanResult(scanMode);
 }
 
 export async function cancelActiveScan(): Promise<void> {
-  if (!isTauriRuntime()) return;
-  const { invoke } = await import("@tauri-apps/api/core");
-  await invoke("cancel_scan");
+  if (detectedRuntime.mode === "tauri") {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("cancel_scan");
+    return;
+  }
+  if (detectedRuntime.mode === "server") {
+    await apiJson("/api/scan/cancel", { method: "POST" });
+  }
 }
 
 const thumbCache = new Map<string, string | null>();
@@ -262,99 +388,156 @@ export async function fetchThumbnail(
     return thumbCache.get(cacheKey) ?? null;
   }
 
-  if (!isTauriRuntime()) {
-    const dataUrl = DEMO_THUMBS[shortHash] ?? null;
-    thumbCache.set(cacheKey, dataUrl);
-    return dataUrl;
+  if (detectedRuntime.mode === "tauri") {
+    const { invoke } = await import("@tauri-apps/api/core");
+    try {
+      const res = await invoke<string | null>("get_thumbnail", {
+        path,
+        maxDim,
+      });
+      thumbCache.set(cacheKey, res);
+      return res;
+    } catch {
+      thumbCache.set(cacheKey, null);
+      return null;
+    }
   }
 
-  const { invoke } = await import("@tauri-apps/api/core");
-  try {
-    const res = await invoke<string | null>("get_thumbnail", {
-      path,
-      maxDim,
-    });
-    thumbCache.set(cacheKey, res);
-    return res;
-  } catch {
-    thumbCache.set(cacheKey, null);
-    return null;
+  if (detectedRuntime.mode === "server") {
+    try {
+      const res = await apiJson<{ dataUrl: string | null }>(
+        `/api/thumbnail?path=${encodeURIComponent(path)}&maxDim=${maxDim}`
+      );
+      thumbCache.set(cacheKey, res.dataUrl);
+      return res.dataUrl;
+    } catch {
+      thumbCache.set(cacheKey, null);
+      return null;
+    }
   }
+
+  const dataUrl = DEMO_THUMBS[shortHash] ?? null;
+  thumbCache.set(cacheKey, dataUrl);
+  return dataUrl;
 }
 
 export async function quarantineFiles(
   rootDir: string,
   items: QuarantineRequestItem[]
 ): Promise<QuarantineResult> {
-  if (!isTauriRuntime()) {
-    const batchId = `lote_${new Date().toISOString().replace(/[-:T.Z]/g, "").slice(0, 14)}`;
-    const qDir = `${rootDir}/_photodedup_quarantine/${batchId}`;
-    const moved = items.map((i) => {
-      demoQuarantinedPaths.add(i.path);
-      return {
-        originalPath: i.path,
-        quarantinePath: `${qDir}/${i.relativePath}`,
-        relativePath: i.relativePath,
-        size: i.size,
-        hash: i.hash,
-      };
+  if (detectedRuntime.mode === "tauri") {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<QuarantineResult>("quarantine_files", { rootDir, items });
+  }
+  if (detectedRuntime.mode === "server") {
+    return apiJson<QuarantineResult>("/api/quarantine", {
+      method: "POST",
+      body: JSON.stringify({ rootDir, items }),
     });
-    const batch: QuarantineBatch = {
-      batchId,
-      createdAt: new Date().toISOString(),
-      rootDir,
-      quarantineDir: qDir,
-      fileCount: moved.length,
-      totalBytes: moved.reduce((acc, i) => acc + i.size, 0),
-      items: moved,
-    };
-    demoBatches = [batch, ...demoBatches];
-    return { batch, errors: [] };
   }
 
-  const { invoke } = await import("@tauri-apps/api/core");
-  return invoke<QuarantineResult>("quarantine_files", { rootDir, items });
+  const batchId = `lote_${new Date().toISOString().replace(/[-:T.Z]/g, "").slice(0, 14)}`;
+  const qDir = `${rootDir}/_photodedup_quarantine/${batchId}`;
+  const moved = items.map((i) => {
+    demoQuarantinedPaths.add(i.path);
+    return {
+      originalPath: i.path,
+      quarantinePath: `${qDir}/${i.relativePath}`,
+      relativePath: i.relativePath,
+      size: i.size,
+      hash: i.hash,
+    };
+  });
+  const batch: QuarantineBatch = {
+    batchId,
+    createdAt: new Date().toISOString(),
+    rootDir,
+    quarantineDir: qDir,
+    fileCount: moved.length,
+    totalBytes: moved.reduce((acc, i) => acc + i.size, 0),
+    items: moved,
+  };
+  demoBatches = [batch, ...demoBatches];
+  return { batch, errors: [] };
 }
 
 export async function listQuarantineBatches(rootDir: string): Promise<QuarantineBatch[]> {
-  if (!isTauriRuntime()) {
-    return demoBatches;
+  if (detectedRuntime.mode === "tauri") {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<QuarantineBatch[]>("list_quarantine_batches", { rootDir });
   }
-  const { invoke } = await import("@tauri-apps/api/core");
-  return invoke<QuarantineBatch[]>("list_quarantine_batches", { rootDir });
+  if (detectedRuntime.mode === "server") {
+    return apiJson<QuarantineBatch[]>(
+      `/api/quarantine/batches?rootDir=${encodeURIComponent(rootDir)}`
+    );
+  }
+  return demoBatches;
 }
 
 export async function restoreQuarantineBatch(batchDir: string): Promise<RestoreResult> {
-  if (!isTauriRuntime()) {
-    const batch = demoBatches.find((b) => b.quarantineDir === batchDir);
-    if (!batch) return { restoredCount: 0, errors: ["Lote no encontrado"] };
-    for (const item of batch.items) {
-      demoQuarantinedPaths.delete(item.originalPath);
-    }
-    demoBatches = demoBatches.filter((b) => b.quarantineDir !== batchDir);
-    return { restoredCount: batch.items.length, errors: [] };
+  if (detectedRuntime.mode === "tauri") {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<RestoreResult>("restore_quarantine_batch", { batchDir });
   }
-  const { invoke } = await import("@tauri-apps/api/core");
-  return invoke<RestoreResult>("restore_quarantine_batch", { batchDir });
+  if (detectedRuntime.mode === "server") {
+    return apiJson<RestoreResult>("/api/quarantine/restore", {
+      method: "POST",
+      body: JSON.stringify({ batchDir }),
+    });
+  }
+  const batch = demoBatches.find((b) => b.quarantineDir === batchDir);
+  if (!batch) return { restoredCount: 0, errors: ["Lote no encontrado"] };
+  for (const item of batch.items) {
+    demoQuarantinedPaths.delete(item.originalPath);
+  }
+  demoBatches = demoBatches.filter((b) => b.quarantineDir !== batchDir);
+  return { restoredCount: batch.items.length, errors: [] };
 }
 
 export async function deleteQuarantineBatch(batchDir: string): Promise<void> {
-  if (!isTauriRuntime()) {
-    demoBatches = demoBatches.filter((b) => b.quarantineDir !== batchDir);
+  if (detectedRuntime.mode === "tauri") {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("delete_quarantine_batch", { batchDir });
     return;
   }
-  const { invoke } = await import("@tauri-apps/api/core");
-  await invoke("delete_quarantine_batch", { batchDir });
+  if (detectedRuntime.mode === "server") {
+    await apiJson("/api/quarantine/delete", {
+      method: "POST",
+      body: JSON.stringify({ batchDir }),
+    });
+    return;
+  }
+  demoBatches = demoBatches.filter((b) => b.quarantineDir !== batchDir);
 }
 
-export async function revealInFolder(path: string): Promise<void> {
-  if (!isTauriRuntime()) return;
-  const { invoke } = await import("@tauri-apps/api/core");
-  await invoke("reveal_in_folder", { path });
+export async function revealInFolder(path: string): Promise<boolean> {
+  if (detectedRuntime.mode === "tauri") {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("reveal_in_folder", { path });
+    return false;
+  }
+  // In Docker / Web mode, copy the path cleanly to clipboard
+  if (typeof navigator !== "undefined" && navigator.clipboard) {
+    try {
+      await navigator.clipboard.writeText(path);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 export async function clearScanCache(): Promise<number> {
-  if (!isTauriRuntime()) return 0;
-  const { invoke } = await import("@tauri-apps/api/core");
-  return invoke<number>("clear_scan_cache");
+  if (detectedRuntime.mode === "tauri") {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<number>("clear_scan_cache");
+  }
+  if (detectedRuntime.mode === "server") {
+    const res = await apiJson<{ removed: number }>("/api/cache/clear", {
+      method: "POST",
+    });
+    return res.removed;
+  }
+  return 0;
 }

@@ -1,0 +1,21 @@
+services:
+  photodedup:
+    build: .
+    container_name: photodedup
+    restart: unless-stopped
+    ports:
+      # Abre http://<IP-DE-TU-NAS>:8484 en tu navegador
+      - "${PORT:-8484}:8484"
+    environment:
+      - TZ=Europe/Madrid
+      - PHOTOS_ROOT=/photos
+      - CACHE_DIR=/data
+    volumes:
+      # Cambia la ruta de la izquierda por la carpeta real de fotos en tu Ugreen NAS
+      # (o crea un archivo .env con PHOTOS_PATH=/volume1/personal_folder/Photos)
+      - "${PHOTOS_PATH:-/volume1/personal_folder/Photos}:/photos"
+      # Caché SQLite persistente para re-escaneos instantáneos
+      - photodedup_cache:/data
+
+volumes:
+  photodedup_cache:

@@ -14,12 +14,15 @@ import {
   cancelActiveScan,
   clearScanCache,
   deleteQuarantineBatch,
+  detectRuntime,
+  getRuntimeInfo,
   listQuarantineBatches,
   pickFolderDialog,
   quarantineFiles,
   restoreQuarantineBatch,
   revealInFolder,
   startScan,
+  type RuntimeInfo,
 } from "./api/backend";
 import { EmptyWelcome } from "./components/EmptyWelcome";
 import { FolderPrioritySidebar } from "./components/FolderPrioritySidebar";
@@ -30,6 +33,7 @@ import {
   QuarantineHistoryModal,
 } from "./components/QuarantineModal";
 import { ScanProgressView } from "./components/ScanProgressView";
+import { ServerFolderModal } from "./components/ServerFolderModal";
 import { TopBar } from "./components/TopBar";
 import type {
   DuplicateGroup,
@@ -81,11 +85,28 @@ export default function App() {
     }
   }, [darkMode]);
 
+  const [runtimeInfo, setRuntimeInfo] = useState<RuntimeInfo>(() => getRuntimeInfo());
+  const [folderModalOpen, setFolderModalOpen] = useState(false);
+
   const [rootDir, setRootDir] = useState<string | null>(null);
   const [scanMode, setScanMode] = useState<ScanMode>("exact");
   const [scanning, setScanning] = useState(false);
   const [progress, setProgress] = useState<ScanProgress | null>(null);
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    detectRuntime().then((info) => {
+      if (!active) return;
+      setRuntimeInfo(info);
+      if (info.mode === "server" && info.defaultRoot) {
+        setRootDir((prev) => prev ?? info.defaultRoot);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Selection & Priority State
   const [folderScope, setFolderScope] = useState<FolderScope>("top");
@@ -162,9 +183,20 @@ export default function App() {
   );
 
   const handlePickFolder = async () => {
+    if (runtimeInfo.mode === "server") {
+      setFolderModalOpen(true);
+      return;
+    }
     const dir = await pickFolderDialog();
     if (dir) {
       await runScan(dir, scanMode);
+    }
+  };
+
+  const handleRevealPath = async (path: string) => {
+    const copied = await revealInFolder(path);
+    if (copied) {
+      showToast("success", `Ruta copiada: ${path}`);
     }
   };
 
@@ -487,6 +519,7 @@ export default function App() {
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[#F6F5F2] text-stone-900 dark:bg-[#0D0D0F] dark:text-zinc-100">
       <TopBar
+        runtimeMode={runtimeInfo.mode}
         rootDir={rootDir}
         scanMode={scanMode}
         onScanModeChange={handleModeChange}
@@ -536,9 +569,14 @@ export default function App() {
         />
       ) : !scanResult ? (
         <EmptyWelcome
+          runtimeMode={runtimeInfo.mode}
+          defaultNasRoot={runtimeInfo.defaultRoot}
           scanMode={scanMode}
           onScanModeChange={setScanMode}
           onPickFolder={handlePickFolder}
+          onScanDefaultNas={() =>
+            runScan(runtimeInfo.defaultRoot ?? "/photos", scanMode)
+          }
         />
       ) : scanResult.duplicateGroups.length === 0 ? (
         <main className="flex flex-1 flex-col items-center justify-center overflow-y-auto p-6">
@@ -802,7 +840,7 @@ export default function App() {
               markedIds={markedIds}
               onToggleFile={handleToggleFile}
               onKeepOnlyFile={handleKeepOnlyFile}
-              onRevealFile={revealInFolder}
+              onRevealFile={handleRevealPath}
             />
           </main>
 
@@ -882,8 +920,18 @@ export default function App() {
         busyBatchId={busyBatchId}
         onRestore={handleRestoreBatch}
         onDeletePermanent={handleDeleteBatch}
-        onReveal={revealInFolder}
+        onReveal={handleRevealPath}
         onClose={() => setHistoryOpen(false)}
+      />
+
+      <ServerFolderModal
+        open={folderModalOpen}
+        initialPath={rootDir ?? runtimeInfo.defaultRoot ?? "/photos"}
+        onSelect={(path) => {
+          setFolderModalOpen(false);
+          void runScan(path, scanMode);
+        }}
+        onClose={() => setFolderModalOpen(false)}
       />
     </div>
   );

@@ -3,17 +3,21 @@ import {
   FileText,
   Fingerprint,
   FolderOpen,
+  FolderSearch,
   ShieldCheck,
   SlidersHorizontal,
   Zap,
 } from "lucide-react";
-import { isTauriRuntime } from "../api/backend";
+import type { RuntimeMode } from "../api/backend";
 import type { ScanMode } from "../types";
 
 interface EmptyWelcomeProps {
+  runtimeMode: RuntimeMode;
+  defaultNasRoot: string | null;
   scanMode: ScanMode;
   onScanModeChange: (mode: ScanMode) => void;
   onPickFolder: () => void;
+  onScanDefaultNas?: () => void;
 }
 
 const MODE_CARDS: Array<{
@@ -25,7 +29,7 @@ const MODE_CARDS: Array<{
   {
     id: "exact",
     title: "Exacto (BLAKE3)",
-    desc: "Copias idénticas bit a bit. Rápido por red y 100% seguro.",
+    desc: "Copias idénticas bit a bit. Rápido y 100% seguro.",
     icon: Fingerprint,
   },
   {
@@ -37,26 +41,33 @@ const MODE_CARDS: Array<{
   {
     id: "visual",
     title: "Visual (dHash)",
-    desc: "Detecta fotos recomprimidas o enviadas por WhatsApp/móvil.",
+    desc: "Miniaturas EXIF + dHash. Detecta recomprimidas o de WhatsApp.",
     icon: Eye,
   },
 ];
 
 export function EmptyWelcome({
+  runtimeMode,
+  defaultNasRoot,
   scanMode,
   onScanModeChange,
   onPickFolder,
+  onScanDefaultNas,
 }: EmptyWelcomeProps) {
-  const isDemo = !isTauriRuntime();
-
   return (
     <main className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-10">
       <div className="w-full max-w-2xl">
         <div className="rounded-2xl border border-stone-200/90 bg-white p-8 shadow-xs dark:border-zinc-800 dark:bg-[#141417]">
           <div className="flex flex-col items-start gap-5">
             <div className="inline-flex items-center gap-2 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1 text-xs font-medium text-stone-600 dark:border-zinc-800 dark:bg-[#1B1B1F] dark:text-zinc-300">
-              <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-              Optimizado para Ugreen NAS / SMB · macOS, Windows y Linux
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  runtimeMode === "server" ? "bg-emerald-500" : "bg-amber-500"
+                }`}
+              />
+              {runtimeMode === "server"
+                ? `Ejecutándose en Docker directamente en tu NAS (${defaultNasRoot ?? "/photos"})`
+                : "Optimizado para Ugreen NAS / SMB · macOS, Windows y Linux"}
             </div>
 
             <div className="space-y-2">
@@ -107,43 +118,67 @@ export function EmptyWelcome({
             </div>
 
             <div className="flex flex-wrap items-center gap-3 pt-1">
-              <button
-                id="btn-welcome-pick-folder"
-                type="button"
-                onClick={onPickFolder}
-                className="inline-flex items-center gap-2 rounded-xl bg-stone-900 px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-stone-800 active:scale-[0.99] dark:bg-amber-500 dark:text-zinc-950 dark:hover:bg-amber-400"
-              >
-                <FolderOpen className="h-4 w-4 text-amber-400 dark:text-zinc-950" />
-                {isDemo
-                  ? "Abrir biblioteca de ejemplo (Ugreen NAS)"
-                  : "Seleccionar carpeta de fotos..."}
-              </button>
-              <span className="text-xs text-stone-500 dark:text-zinc-400">
-                Ignora automáticamente{" "}
-                <code className="font-mono-path text-stone-700 dark:text-zinc-300">
-                  ._*
-                </code>
-                ,{" "}
-                <code className="font-mono-path text-stone-700 dark:text-zinc-300">
-                  @eaDir
-                </code>{" "}
-                y{" "}
-                <code className="font-mono-path text-stone-700 dark:text-zinc-300">
-                  #recycle
-                </code>
-                .
-              </span>
+              {runtimeMode === "server" && onScanDefaultNas ? (
+                <>
+                  <button
+                    id="btn-welcome-scan-nas"
+                    type="button"
+                    onClick={onScanDefaultNas}
+                    className="inline-flex items-center gap-2 rounded-xl bg-stone-900 px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-stone-800 active:scale-[0.99] dark:bg-amber-500 dark:text-zinc-950 dark:hover:bg-amber-400"
+                  >
+                    <FolderOpen className="h-4 w-4 text-amber-400 dark:text-zinc-950" />
+                    Escanear {defaultNasRoot ?? "/photos"} ahora
+                  </button>
+                  <button
+                    id="btn-welcome-pick-folder"
+                    type="button"
+                    onClick={onPickFolder}
+                    className="inline-flex items-center gap-2 rounded-xl border border-stone-200 bg-white px-4 py-2.5 text-sm font-medium text-stone-700 transition hover:bg-stone-50 dark:border-zinc-700 dark:bg-[#1B1B1F] dark:text-zinc-200 dark:hover:bg-zinc-800"
+                  >
+                    <FolderSearch className="h-4 w-4 text-amber-500" />
+                    Elegir subcarpeta...
+                  </button>
+                </>
+              ) : (
+                <button
+                  id="btn-welcome-pick-folder"
+                  type="button"
+                  onClick={onPickFolder}
+                  className="inline-flex items-center gap-2 rounded-xl bg-stone-900 px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-stone-800 active:scale-[0.99] dark:bg-amber-500 dark:text-zinc-950 dark:hover:bg-amber-400"
+                >
+                  <FolderOpen className="h-4 w-4 text-amber-400 dark:text-zinc-950" />
+                  {runtimeMode === "demo"
+                    ? "Abrir biblioteca de ejemplo (Ugreen NAS)"
+                    : "Seleccionar carpeta de fotos..."}
+                </button>
+              )}
             </div>
+
+            <p className="text-xs text-stone-500 dark:text-zinc-400">
+              Ignora automáticamente{" "}
+              <code className="font-mono-path text-stone-700 dark:text-zinc-300">
+                ._*
+              </code>
+              ,{" "}
+              <code className="font-mono-path text-stone-700 dark:text-zinc-300">
+                @eaDir
+              </code>{" "}
+              y{" "}
+              <code className="font-mono-path text-stone-700 dark:text-zinc-300">
+                #recycle
+              </code>
+              .
+            </p>
           </div>
 
           <div className="mt-7 grid gap-4 border-t border-stone-100 pt-6 dark:border-zinc-800/80 sm:grid-cols-3">
             <div className="space-y-1.5">
               <div className="flex items-center gap-2 text-xs font-semibold text-stone-800 dark:text-zinc-200">
                 <Zap className="h-3.5 w-3.5 text-amber-500" />
-                Motor Rust paralelo
+                Motor Rust paralelo + caché
               </div>
               <p className="text-xs leading-relaxed text-stone-500 dark:text-zinc-400">
-                Cascada optimizada para red SMB sin saturar tu Ugreen NAS.
+                Recorrido paralelo, miniaturas EXIF y caché SQLite persistente.
               </p>
             </div>
 
